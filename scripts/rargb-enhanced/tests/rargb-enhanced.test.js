@@ -8,6 +8,99 @@ const fixture = (name) => readFileSync(join(testDirectory, 'fixtures', name), 'u
 
 const api = globalThis.__RARGB_ENHANCED_TEST_API__;
 
+it('reads a linked current page and preserves repeated filters when following the next link', () => {
+  document.body.innerHTML = `
+    <nav>Pages: <a aria-current="page" href="?page=2">2</a> <a href="?page=3">3</a></nav>`;
+  const current = new URL('/torrents?page=2&category=movies&category=tv', location.origin);
+  const next = api.findNextPageUrl(document, current);
+  expect(next.searchParams.get('page')).toBe('3');
+  expect(next.searchParams.getAll('category')).toEqual(['movies', 'tv']);
+});
+
+it('keeps distinct result IDs supplied as URL query parameters', () => {
+  const rows = new DOMParser()
+    .parseFromString(
+      '<table><tr><td>Category</td><td><a href="/torrent?id=12">A</a></td></tr>' +
+        '<tr><td>Category</td><td><a href="/torrent?id=13">B</a></td></tr></table>',
+      'text/html',
+    )
+    .querySelectorAll('tr');
+  expect(api.torrentKey(rows[0])).not.toBe(api.torrentKey(rows[1]));
+});
+
+const numberedResults = (page, seeds = 3) => `
+  <table><tr><th>Cat.</th><th>File</th><th>Category</th><th>Added</th>
+    <th>Size</th><th>S.</th><th>L.</th></tr>
+    <tr><td><img src="/category.png" alt="Movies"></td>
+      <td><a href="/torrent/${page}" data-thumbnail="/preview.png">Result</a></td>
+      <td>Movies</td><td></td><td></td><td>${seeds}</td><td>0</td></tr>
+  </table>
+  <div>Pages: <span>${page}</span>
+    ${page === 1 ? '<a href="?page=2">2</a> <a href="?page=12">&gt;&gt;</a>' : '<a href="?page=1">1</a>'}
+  </div>`;
+
+it('loads the next numbered page manually and keeps the native pager', async () => {
+  document.body.innerHTML = numberedResults(1);
+  const fetchPage = vi.fn(async () => ({ ok: true, text: async () => numberedResults(2) }));
+  api.enableInfiniteScrolling(
+    document,
+    { manualPagination: true },
+    { fetchPage, wait: async () => {} },
+  );
+  expect(fetchPage).not.toHaveBeenCalled();
+  document.querySelector('#rargb-enhanced-scroll-status button').click();
+  await vi.waitFor(() => expect(document.querySelector('a[href="/torrent/2"]')).not.toBeNull());
+  expect(new URL(fetchPage.mock.calls[0][0]).searchParams.get('q')).toBe('example');
+  expect(document.querySelector('a[href="?page=2"]')).not.toBeNull();
+  expect(document.querySelector('[role="status"]').textContent).toBe('All results loaded');
+});
+
+it('filters by the S. column and puts the click-to-show preview beside the category image', () => {
+  document.body.innerHTML = numberedResults(1);
+  const row = api.findResultRows()[0];
+  api.enhanceRows(document, { minimumSeeders: 4, thumbnailMode: 'click' });
+  expect(row.hidden).toBe(true);
+  api.enhanceRows(document, { minimumSeeders: 0, thumbnailMode: 'click' });
+  expect(row.hidden).toBe(false);
+  expect(row.cells[0].querySelectorAll('img')).toHaveLength(1);
+  row.cells[0].querySelector('button').click();
+  expect(row.cells[0].querySelector('img + span img').getAttribute('src')).toBe(
+    new URL('/preview.png', location.href).href,
+  );
+});
+
+it('automatically loads the numbered next page when the results footer intersects', async () => {
+  document.body.innerHTML = numberedResults(1);
+  let intersect;
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback) {
+        intersect = callback;
+      }
+      observe() {}
+      unobserve() {}
+    },
+  );
+  try {
+    const fetchPage = vi.fn(async () => ({ ok: true, text: async () => numberedResults(2) }));
+    api.enableInfiniteScrolling(
+      document,
+      { manualPagination: false },
+      {
+        fetchPage,
+        wait: async () => {},
+      },
+    );
+    expect(fetchPage).not.toHaveBeenCalled();
+    intersect([{ isIntersecting: true }]);
+    await vi.waitFor(() => expect(document.querySelector('a[href="/torrent/2"]')).not.toBeNull());
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 beforeEach(() => {
   document.documentElement.innerHTML = '<head></head><body></body>';
   history.replaceState({}, '', '/search?q=example&category=movies');
@@ -22,6 +115,9 @@ describe('settings', () => {
       infiniteScrolling: true,
       automaticSeedSorting: true,
       debugLogging: false,
+      thumbnailMode: 'click',
+      minimumSeeders: 0,
+      manualPagination: false,
     });
   });
 

@@ -13,6 +13,7 @@
     "test:coverage": "vitest run --coverage",
     "validate": "npm run format:check && npm run lint && npm run test && npm run validate:metadata",
     "validate:metadata": "node tools/validate-metadata.js",
+    "release": "node tools/release.js",
     "prepare": "husky"
   },
   "lint-staged": {

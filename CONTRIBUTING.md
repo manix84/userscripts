@@ -26,10 +26,10 @@ The `@version` value is authoritative and follows semantic versioning. Keep the 
 Release one script at a time:
 
 1. Update its `@version` and changelog.
-2. Run `npm ci` and `npm run validate` from a clean checkout.
-3. Merge the change to `main` so the raw update URL serves the new version.
-4. Create a script-specific annotated tag, for example `rargb-enhanced/v0.2.0`.
-5. Push that tag and, when useful, create matching GitHub release notes.
+2. Run `npm ci` and preview the tag with `npm run release -- rargb-enhanced --dry-run`.
+3. Merge the change to `main` so the raw update URL serves the new version, then sync your local `main`.
+4. Run `npm run release -- rargb-enhanced --push` from the clean checkout. The command validates the repository, checks the local commit against `origin/main`, and creates and pushes an annotated tag such as `rargb-enhanced/v0.2.0`. Omit `--push` to create the tag locally.
+5. Add matching GitHub release notes when useful.
 
 A script release does not change any other script's version.
 

@@ -8,6 +8,184 @@ const fixture = (name) => readFileSync(join(testDirectory, 'fixtures', name), 'u
 
 const api = globalThis.__RARGB_ENHANCED_TEST_API__;
 
+it('uses a bare non-button element for unresolved download icons', () => {
+  document.body.innerHTML = numberedResults(1);
+  api.enhanceRows(document, { thumbnailMode: 'off', downloadMagnet: true });
+  const icon = document.querySelector('[data-rargb-downloads] span[role="button"]');
+  expect(icon.getAttribute('aria-disabled')).toBe('true');
+  expect(document.querySelector('[data-rargb-downloads] button')).toBeNull();
+  expect(icon.style.appearance).toBe('none');
+  for (const property of ['border', 'padding', 'margin']) {
+    expect(icon.style.getPropertyPriority(property)).toBe('important');
+  }
+});
+
+it.each(['modal', 'detail', 'none'])(
+  'honours the %s action for a loaded thumbnail',
+  (thumbnailAction) => {
+    document.body.innerHTML = numberedResults(1).replace('/torrent/1', '/torrent/example-42.html');
+    api.enhanceRows(document, { thumbnailMode: 'always', thumbnailAction });
+    const thumbnail = document.querySelector('[data-rargb-preview]');
+    if (thumbnailAction === 'detail') {
+      expect(thumbnail.querySelector('a').pathname).toBe('/torrent/example-42.html');
+    } else if (thumbnailAction === 'none') {
+      expect(thumbnail.firstElementChild.tagName).toBe('IMG');
+    } else {
+      thumbnail.querySelector('button').click();
+      const viewer = document.querySelector('.rargb-poster-viewer');
+      expect(viewer.open).toBe(true);
+      expect(viewer.querySelector('img').src).toBe(thumbnail.querySelector('img').src);
+      viewer.querySelector('button').click();
+      expect(viewer.isConnected).toBe(false);
+    }
+  },
+);
+
+it('adds a single Downloads column with the enabled icons and a 2px gap', () => {
+  const magnet = `magnet:?xt=urn:btih:${'a'.repeat(40)}`;
+  document.body.innerHTML = numberedResults(1)
+    .replace('<th>L.</th>', '<td class="header6 header40" align="center">L.</td>')
+    .replace(
+      'Result</a>',
+      `Result</a><a href="${magnet}">Magnet</a><a href="/example.torrent">Torrent</a>`,
+    );
+  api.enhanceRows(document, { thumbnailMode: 'off' });
+  expect(document.querySelector('[data-rargb-downloads]')).toBeNull();
+  const preferences = { thumbnailMode: 'off', downloadMagnet: true, downloadTorrent: true };
+  api.enhanceRows(document, preferences);
+  api.enhanceRows(document, preferences);
+  const headers = document.querySelectorAll('td[role="columnheader"][data-rargb-downloads]');
+  expect(headers).toHaveLength(1);
+  expect(headers[0].className).toBe('header6 header40');
+  const icons = document.querySelector('td[data-rargb-downloads] span');
+  expect(icons.style.gap).toBe('2px');
+  expect([...icons.querySelectorAll('svg path')].map((path) => path.getAttribute('d'))).toEqual([
+    'M3,7V13A9,9 0 0,0 12,22A9,9 0 0,0 21,13V7H17V13A5,5 0 0,1 12,18A5,5 0 0,1 7,13V7M17,5H21V2H17M3,5H7V2H3',
+    'M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z',
+  ]);
+  expect([...icons.querySelectorAll('a')].map((link) => link.getAttribute('href'))).toEqual([
+    magnet,
+    new URL('/example.torrent', location.href).href,
+  ]);
+});
+
+it('reuses a recommended poster for a matching search row with no thumbnail markup', () => {
+  document.body.innerHTML =
+    numberedResults(1).replace(
+      'href="/torrent/1" data-thumbnail="/preview.png"',
+      'href="/torrent/example-42.html"',
+    ) + '<a href="/torrent/example-42.html"><img src="/static/movie/Example-42.jpg"></a>';
+  api.indexPagePosters();
+  api.enhanceRows(document, { minimumSeeders: 0, thumbnailMode: 'always' });
+  expect(document.querySelector('[data-rargb-preview] img').getAttribute('src')).toBe(
+    new URL('/static/movie/Example-42.jpg', location.href).href,
+  );
+});
+
+it('loads and caches a same-origin detail poster and skips cross-origin metadata', async () => {
+  const url = new URL('/torrent/detail-fixture-42.html', location.href);
+  const fetchPage = vi.fn(async () => ({
+    ok: true,
+    text: async () =>
+      '<meta property="og:image" content="https://example.invalid/tracker.jpg">' +
+      '<img src="/static/movie/Example-42.jpg">',
+  }));
+  const first = api.detailResources(url, fetchPage);
+  const second = api.detailResources(url, fetchPage);
+  expect(first).toBe(second);
+  expect((await first).poster.pathname).toBe('/static/movie/Example-42.jpg');
+  expect(fetchPage).toHaveBeenCalledExactlyOnceWith(url.href, {
+    mode: 'same-origin',
+    credentials: 'same-origin',
+    redirect: 'error',
+    signal: expect.any(AbortSignal),
+  });
+});
+
+it('can open settings directly from the userscript manager command', async () => {
+  document.body.innerHTML = numberedResults(1);
+  const { dialog, open } = api.addResultPreferences();
+  const registerMenuCommand = vi.fn();
+  vi.stubGlobal('GM', { registerMenuCommand });
+  try {
+    await api.registerMenus(open);
+    const [, onOpen] = registerMenuCommand.mock.calls.find(
+      ([label]) => label === 'Open RARGB Enhanced settings',
+    );
+    onOpen();
+    expect(dialog.open).toBe(true);
+    expect(dialog.style.getPropertyPriority('display')).toBe('important');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('opens a visible settings fallback if the native dialog throws, then restores focus', () => {
+  document.body.innerHTML = numberedResults(1);
+  const { opener, dialog } = api.addResultPreferences();
+  dialog.showModal = vi.fn(() => {
+    throw new DOMException('Dialog unavailable', 'InvalidStateError');
+  });
+  opener.click();
+  expect(dialog.open).toBe(true);
+  expect(dialog.classList.contains('rargb-settings-fallback')).toBe(true);
+  expect(document.querySelector('.rargb-settings-backdrop').hidden).toBe(false);
+  expect(document.activeElement).toBe(dialog.querySelector('select'));
+  dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  expect(dialog.open).toBe(false);
+  expect(document.querySelector('.rargb-settings-backdrop').hidden).toBe(true);
+  expect(document.activeElement).toBe(opener);
+});
+
+it('keeps a static thumbnail from fetched hover markup without retaining its handler', () => {
+  document.body.innerHTML = numberedResults(1);
+  const source = new DOMParser().parseFromString(numberedResults(2), 'text/html');
+  const link = source.querySelector('[data-thumbnail]');
+  link.removeAttribute('data-thumbnail');
+  link.setAttribute(
+    'onmouseover',
+    'return overlib(\'<img src="https://images.example.test/cover.jpg">\')',
+  );
+  api.appendUniqueRows(source, document.querySelector('tbody'));
+  const row = document.querySelector('a[href="/torrent/2"]').closest('tr');
+  expect(row.querySelector('[onmouseover]')).toBeNull();
+  const preview = row.cells[1].querySelector('button');
+  preview.click();
+  expect(row.cells[1].querySelector('[data-rargb-preview] img').src).toBe(
+    'https://images.example.test/cover.jpg',
+  );
+});
+
+it('groups settings in a dialog and saves the selected pagination and thumbnail modes', async () => {
+  document.body.innerHTML = numberedResults(1);
+  const onSave = vi.fn();
+  const reload = vi.fn();
+  const { opener, dialog } = api.addResultPreferences({ onSave, reload });
+  opener.click();
+  expect(dialog.open).toBe(true);
+  expect([...dialog.querySelectorAll('legend')].map((legend) => legend.textContent)).toEqual([
+    'Previews',
+    'Result filters',
+    'Browsing',
+    'Downloads',
+    'Diagnostics',
+  ]);
+  const [thumbnails, thumbnailAction, pagination] = dialog.querySelectorAll('select');
+  thumbnails.value = 'always';
+  thumbnailAction.value = 'detail';
+  pagination.value = 'manual';
+  dialog.querySelector('button[type="submit"]').click();
+  await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
+  expect(onSave).toHaveBeenCalledWith(
+    expect.objectContaining({
+      thumbnailMode: 'always',
+      thumbnailAction: 'detail',
+      infiniteScrolling: true,
+      manualPagination: true,
+    }),
+  );
+});
+
 it('uses previously advertised page links when a fetched pager omits its current marker', async () => {
   history.replaceState({}, '', '/torrents');
   const page = (number, pager = '', category = 'Movies') =>
@@ -90,18 +268,37 @@ it('loads the next numbered page manually and keeps the native pager', async () 
   expect(document.querySelector('[role="status"]').textContent).toBe('All results loaded');
 });
 
-it('filters by the S. column and puts the click-to-show preview beside the category image', () => {
-  document.body.innerHTML = numberedResults(1);
+it('adds a native-style Thumb column without shifting the existing column lookups', () => {
+  document.body.innerHTML = numberedResults(1).replace(
+    '<th>Cat.</th>',
+    '<td class="header6 header40" align="center">Cat.</td>',
+  );
   const row = api.findResultRows()[0];
   api.enhanceRows(document, { minimumSeeders: 4, thumbnailMode: 'click' });
   expect(row.hidden).toBe(true);
   api.enhanceRows(document, { minimumSeeders: 0, thumbnailMode: 'click' });
   expect(row.hidden).toBe(false);
+  const thumbHeader = document.querySelector('td[role="columnheader"][data-rargb-thumb]');
+  expect(thumbHeader.textContent).toBe('Thumb');
+  expect(thumbHeader.className).toBe('header6 header40');
+  expect(thumbHeader.cellIndex).toBe(1);
   expect(row.cells[0].querySelectorAll('img')).toHaveLength(1);
-  row.cells[0].querySelector('button').click();
-  expect(row.cells[0].querySelector('img + span img').getAttribute('src')).toBe(
-    new URL('/preview.png', location.href).href,
+  expect(row.cells[0].querySelector('img').getAttribute('alt')).toBe('Movies');
+  const thumbCell = row.cells[1];
+  thumbCell.querySelector('button').click();
+  const slot = thumbCell.querySelector('[data-rargb-preview]');
+  const poster = slot.querySelector('img');
+  expect(poster.style.objectFit).toBe('contain');
+  expect(poster.getAttribute('src')).toBe(new URL('/preview.png', location.href).href);
+  poster.dispatchEvent(new Event('error'));
+  expect(slot.style.height).toBe('60px');
+  expect(slot.querySelector('[aria-label="Preview unavailable"]')).not.toBeNull();
+  const source = new DOMParser().parseFromString(
+    numberedResults(2).replace('<td>Movies</td>', '<td>XXX/Video</td>'),
+    'text/html',
   );
+  api.appendUniqueRows(source, row.parentElement);
+  expect(document.querySelector('a[href="/torrent/2"]')).toBeNull();
 });
 
 it('automatically loads the numbered next page when the results footer intersects', async () => {
@@ -151,6 +348,9 @@ describe('settings', () => {
       automaticSeedSorting: true,
       debugLogging: false,
       thumbnailMode: 'click',
+      thumbnailAction: 'modal',
+      downloadMagnet: false,
+      downloadTorrent: false,
       minimumSeeders: 0,
       manualPagination: false,
     });

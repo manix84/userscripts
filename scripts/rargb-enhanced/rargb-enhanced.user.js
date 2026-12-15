@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RARGB Enhanced
 // @namespace    https://github.com/manix84/userscripts
-// @version      0.2.1
+// @version      0.3.0
 // @description  Enhances RARGB with adult-content filtering, infinite scrolling, seed sorting and configurable preferences.
 // @author       manix84
 // @match        https://rargb.to/*
@@ -72,6 +72,9 @@
     automaticSeedSorting: true,
     debugLogging: false,
     thumbnailMode: 'click',
+    thumbnailAction: 'modal',
+    downloadMagnet: false,
+    downloadTorrent: false,
     minimumSeeders: 0,
     manualPagination: false,
   });
@@ -82,6 +85,8 @@
     automaticSeedSorting: 'Automatically sort by seeds',
     debugLogging: 'Debug logging',
     manualPagination: 'Load more button mode',
+    downloadMagnet: 'Show magnet icon',
+    downloadTorrent: 'Show .torrent icon',
   });
   const RESULT_ROW_SELECTORS = [
     '[data-torrent-id]',
@@ -128,10 +133,14 @@
 
   const normaliseSettings = (value) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return { ...DEFAULT_SETTINGS };
+    const choices = {
+      thumbnailMode: ['off', 'click', 'always'],
+      thumbnailAction: ['modal', 'detail', 'none'],
+    };
     return Object.fromEntries(
       Object.entries(DEFAULT_SETTINGS).map(([key, fallback]) => [
         key,
-        key === 'thumbnailMode' && ['off', 'click', 'always'].includes(value[key])
+        choices[key]?.includes(value[key])
           ? value[key]
           : key === 'minimumSeeders' && Number.isSafeInteger(value[key]) && value[key] >= 0
             ? value[key]
@@ -179,17 +188,24 @@
     menusRegistered = false;
   };
 
-  const registerMenus = async (onChange = () => globalThis.location?.reload()) => {
+  const registerMenus = async (openSettings, onChange = () => globalThis.location?.reload()) => {
     const api = resolveApi();
     if (!api.registerMenuCommand) return;
     if (menusRegistered && !api.unregisterMenuCommand) return;
     await unregisterMenus(api);
+    if (openSettings) {
+      const settingsId = await api.registerMenuCommand(
+        'Open RARGB Enhanced settings',
+        openSettings,
+      );
+      if (settingsId !== undefined) menuIds.push(settingsId);
+    }
 
     for (const key of Object.keys(SETTING_LABELS)) {
       const state = settings[key] ? 'Enabled' : 'Disabled';
       const id = await api.registerMenuCommand(`${SETTING_LABELS[key]}: ${state}`, async () => {
         settings = await saveSettings({ ...settings, [key]: !settings[key] }, api);
-        await registerMenus(onChange);
+        await registerMenus(openSettings, onChange);
         onChange(key, settings[key]);
       });
       if (id !== undefined) menuIds.push(id);
@@ -197,7 +213,7 @@
 
     const resetId = await api.registerMenuCommand('Reset settings to defaults', async () => {
       settings = await resetSettings(api);
-      await registerMenus(onChange);
+      await registerMenus(openSettings, onChange);
       onChange('reset', settings);
     });
     if (resetId !== undefined) menuIds.push(resetId);
@@ -205,16 +221,21 @@
   };
 
   const text = (element) => element?.textContent?.trim() ?? '';
+  const nativeCells = (row) =>
+    [...(row?.cells ?? [])].filter(
+      (cell) => !cell.matches('[data-rargb-thumb], [data-rargb-downloads]'),
+    );
+  const titleCell = (row) => nativeCells(row)[1];
   const isAdultLabel = (value) =>
     /(^|\W)(adult|xxx|porn)(\W|$)/i.test(value ?? '') &&
     !/\b(?:non|no|not)[\s-]+(?:adult|xxx|porn)\b/i.test(value ?? '');
 
   const categoryEvidence = (row) => {
     const table = row.closest('table');
-    const headers = [...(table?.rows[0]?.cells ?? [])];
+    const headers = nativeCells(table?.rows[0]);
     const index = headers.findIndex((cell) => text(cell) === 'Category');
-    const category = row.cells?.[index];
-    const title = row.cells?.[1];
+    const category = nativeCells(row)[index];
+    const title = titleCell(row);
     const metadata = [
       ...row.querySelectorAll('[data-category], [data-category-name], .category'),
     ].filter((element) => element !== title && !title?.contains(element));
@@ -268,25 +289,327 @@
         root.contains(row) &&
         row.cells[0]?.tagName === 'TD' &&
         row.cells.length >= 7 &&
-        row.cells[1]?.querySelector('a[href]'),
+        titleCell(row)?.querySelector('a[href]'),
     );
   };
 
   const findResultsTable = (root) => {
     const tables = [root.closest?.('table'), ...root.querySelectorAll('table')].filter(Boolean);
     return tables.find((table) => {
-      const labels = [...(table.rows[0]?.cells ?? [])].map((cell) => text(cell));
+      const labels = nativeCells(table.rows[0]).map((cell) => text(cell));
       return labels[0] === 'Cat.' && labels[1] === 'File' && labels.includes('S.');
     });
   };
 
+  const previewUrl = (row) => {
+    const title = titleCell(row);
+    const candidates = [
+      row,
+      ...row.querySelectorAll('[data-thumbnail], [data-preview]'),
+      ...(title?.querySelectorAll('a, img, [onmouseover]') ?? []),
+    ];
+    const base = new URL(location.href);
+    for (const element of candidates) {
+      const hover = element
+        .getAttribute('onmouseover')
+        ?.replaceAll("\\'", "'")
+        .replaceAll('\\"', '"');
+      const embeddedImage = hover?.match(
+        /<img\b[^<>]*?\ssrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i,
+      );
+      const linkedImage =
+        element.matches('a[href]') &&
+        /\.(?:avif|gif|jpe?g|png|webp)(?:[?#]|$)/i.test(element.getAttribute('href'));
+      const source =
+        element.dataset.thumbnail ||
+        element.dataset.preview ||
+        (element.matches('img') && (element.dataset.src || element.getAttribute('src'))) ||
+        (linkedImage && element.getAttribute('href')) ||
+        embeddedImage?.[1] ||
+        embeddedImage?.[2] ||
+        embeddedImage?.[3];
+      if (!source) continue;
+      try {
+        const url = new URL(source.replaceAll('&amp;', '&'), base);
+        if (
+          !url.username &&
+          !url.password &&
+          (url.protocol === 'https:' || sameOriginUrl(url.href, base))
+        )
+          return url;
+      } catch {
+        // Ignore malformed preview URLs.
+      }
+    }
+    return null;
+  };
+
+  const detailUrl = (row) => {
+    const link = titleCell(row)?.querySelector('a[href^="/torrent/"], a[href*="/torrent/"]');
+    const url = sameOriginUrl(link?.getAttribute('href'), new URL(location.href));
+    return url && /^\/torrent\/[^/]+\.html$/.test(url.pathname) ? url : null;
+  };
+
+  const pagePosters = new Map();
+  const detailRequests = new Map();
+  let detailQueue = Promise.resolve();
+  let previewObserver;
+
+  const posterUrl = (value, base) => {
+    const url = sameOriginUrl(value, base);
+    return url &&
+      /\.(?:avif|gif|jpe?g|png|webp)$/i.test(url.pathname) &&
+      !url.pathname.startsWith('/static/images/categories/')
+      ? url
+      : null;
+  };
+
+  const downloadLinks = (root, base) => {
+    const links = {};
+    for (const element of root.querySelectorAll('a[href]')) {
+      const href = element.getAttribute('href');
+      try {
+        const url = new URL(href, base);
+        if (
+          url.protocol === 'magnet:' &&
+          url.searchParams
+            .getAll('xt')
+            .some(
+              (value) =>
+                /^urn:btih:(?:[a-f\d]{40}|[a-z2-7]{32})$/i.test(value) ||
+                /^urn:btmh:1220[a-f\d]{64}$/i.test(value),
+            )
+        ) {
+          links.downloadMagnet ??= url.href;
+          continue;
+        }
+        if (
+          sameOriginUrl(href, base) &&
+          (/\.torrent$/i.test(url.pathname) ||
+            (/\b(?:download|torrent file)\b/i.test(text(element)) &&
+              /(?:^|\/)download(?:[/.]|$)/i.test(url.pathname)))
+        ) {
+          links.downloadTorrent ??= url.href;
+        }
+      } catch {
+        // Ignore malformed download links.
+      }
+    }
+    return links;
+  };
+
+  const detailResources = (url, fetchPage = fetch) => {
+    if (!detailRequests.has(url.href)) {
+      const request = detailQueue
+        .then(async () => {
+          const response = await fetchPage(url.href, {
+            mode: 'same-origin',
+            credentials: 'same-origin',
+            redirect: 'error',
+            signal: AbortSignal.timeout(12_000),
+          });
+          if (!response.ok) return null;
+          const detail = document.createElement('template');
+          detail.innerHTML = await response.text();
+          let poster = null;
+          for (const element of detail.content.querySelectorAll(
+            'meta[property="og:image"], img[src*="/static/movie/"]',
+          )) {
+            poster = posterUrl(element.getAttribute('content') ?? element.getAttribute('src'), url);
+            if (poster) break;
+          }
+          return { poster, downloads: downloadLinks(detail.content, url) };
+        })
+        .catch(() => null);
+      detailRequests.set(url.href, request);
+      detailQueue = request.then(() => undefined);
+    }
+    return detailRequests.get(url.href);
+  };
+
+  const showFullPoster = (url, trigger) => {
+    const viewer = document.createElement('dialog');
+    viewer.className = 'rargb-settings rargb-poster-viewer';
+    viewer.setAttribute('aria-label', 'Result thumbnail');
+    viewer.style.cssText =
+      'width:max-content;max-width:calc(100vw - 24px);padding:12px;text-align:right';
+    viewer.style.setProperty('display', 'block', 'important');
+    viewer.style.setProperty('visibility', 'visible', 'important');
+    const closeButton = document.createElement('button');
+    closeButton.type = 'button';
+    closeButton.textContent = 'Close';
+    closeButton.autofocus = true;
+    const poster = document.createElement('img');
+    poster.alt = 'Full-size result thumbnail';
+    poster.referrerPolicy = 'no-referrer';
+    poster.style.cssText =
+      'display:block;width:auto;height:auto;max-width:calc(100vw - 56px);max-height:calc(100vh - 105px);object-fit:contain;margin:8px auto 0';
+    poster.src = url.href;
+    viewer.append(closeButton, poster);
+    document.body.append(viewer);
+    const dispose = () => {
+      viewer.remove();
+      trigger.focus();
+    };
+    closeButton.addEventListener('click', dispose);
+    viewer.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      dispose();
+    });
+    try {
+      viewer.showModal?.();
+    } catch {
+      // Use a fixed overlay when the native dialog cannot open.
+    }
+    if (!viewer.open) {
+      viewer.style.cssText +=
+        ';position:fixed;inset:50% auto auto 50%;margin:0;transform:translate(-50%,-50%);z-index:2147483647;box-shadow:0 0 0 100vmax #10234465;background:#fbfdff';
+      viewer.setAttribute('open', '');
+      viewer.setAttribute('aria-modal', 'true');
+      viewer.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') dispose();
+        if (event.key === 'Tab') event.preventDefault();
+      });
+    }
+    closeButton.focus();
+  };
+
+  const addResultColumn = (row, { marker, label, afterCategory = false }) => {
+    if (!row.cells || row.querySelector(`[${marker}]`)) return null;
+    const headerRow = row.closest('table')?.rows[0];
+    if (!headerRow || headerRow === row) return null;
+    const nativeHeader = afterCategory ? nativeCells(headerRow)[0] : nativeCells(headerRow).at(-1);
+    if (!headerRow.querySelector(`[${marker}]`)) {
+      const header = headerRow.insertCell(afterCategory ? 1 : -1);
+      header.setAttribute(marker, '');
+      header.setAttribute('role', 'columnheader');
+      header.className = nativeHeader?.className ?? '';
+      header.setAttribute('align', nativeHeader?.getAttribute('align') ?? 'center');
+      header.textContent = label;
+    }
+    const cell = row.insertCell(afterCategory ? 1 : -1);
+    cell.setAttribute(marker, '');
+    cell.className = row.cells[0].className;
+    cell.style.textAlign = 'center';
+    return cell;
+  };
+
+  // Material Design Icons (Apache-2.0): https://github.com/Templarian/MaterialDesign
+  const downloadIconPaths = {
+    downloadMagnet:
+      'M3,7V13A9,9 0 0,0 12,22A9,9 0 0,0 21,13V7H17V13A5,5 0 0,1 12,18A5,5 0 0,1 7,13V7M17,5H21V2H17M3,5H7V2H3',
+    downloadTorrent: 'M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z',
+  };
+
+  const addDownloadIcons = (row, preferences) => {
+    const actions = [
+      ['downloadMagnet', 'Open magnet link'],
+      ['downloadTorrent', 'Download .torrent file'],
+    ].filter(([key]) => preferences[key]);
+    if (!actions.length) return;
+    const cell = addResultColumn(row, { marker: 'data-rargb-downloads', label: 'Downloads' });
+    if (!cell) return;
+    const icons = document.createElement('span');
+    icons.style.cssText = 'display:inline-flex;align-items:center;gap:2px;white-space:nowrap';
+    cell.append(icons);
+    const base = new URL(location.href);
+    const local = downloadLinks(row, base);
+    const details = detailUrl(row);
+    const iconStyle =
+      'display:inline-grid;place-items:center;width:24px;height:24px;box-sizing:border-box;font:14px system-ui;text-decoration:none';
+    for (const [key, label] of actions) {
+      const applyLabel = (element) => {
+        const ns = 'http://www.w3.org/2000/svg';
+        const icon = document.createElementNS(ns, 'svg');
+        icon.setAttribute('viewBox', '0 0 24 24');
+        const size = key === 'downloadMagnet' ? '14' : '18';
+        icon.setAttribute('width', size);
+        icon.setAttribute('height', size);
+        icon.setAttribute('fill', 'currentColor');
+        icon.setAttribute('aria-hidden', 'true');
+        icon.setAttribute('focusable', 'false');
+        const path = document.createElementNS(ns, 'path');
+        path.setAttribute('d', downloadIconPaths[key]);
+        icon.append(path);
+        element.append(icon);
+        element.style.cssText = iconStyle;
+        for (const [property, value] of [
+          ['appearance', 'none'],
+          ['background', 'transparent'],
+          ['border', '0'],
+          ['box-shadow', 'none'],
+          ['padding', '0'],
+          ['margin', '0'],
+        ]) {
+          element.style.setProperty(property, value, 'important');
+        }
+        element.title = label;
+        element.setAttribute('aria-label', label);
+        return element;
+      };
+      const nativeLink = (href) => {
+        const anchor = applyLabel(document.createElement('a'));
+        anchor.href = href;
+        if (key === 'downloadTorrent') anchor.download = '';
+        return anchor;
+      };
+      if (local[key]) {
+        icons.append(nativeLink(local[key]));
+        continue;
+      }
+      const lookup = applyLabel(document.createElement('span'));
+      lookup.setAttribute('role', 'button');
+      lookup.setAttribute('aria-disabled', String(!details));
+      lookup.tabIndex = details ? 0 : -1;
+      lookup.style.cursor = details ? 'pointer' : 'default';
+      lookup.title = details ? `Find link: ${label}` : `${label} unavailable`;
+      lookup.setAttribute('aria-label', lookup.title);
+      lookup.addEventListener('click', async () => {
+        if (!details || lookup.getAttribute('aria-disabled') === 'true') return;
+        lookup.setAttribute('aria-disabled', 'true');
+        lookup.setAttribute('aria-busy', 'true');
+        lookup.style.cursor = 'wait';
+        const resources = await detailResources(details);
+        const href = resources?.downloads[key];
+        if (href) {
+          const anchor = nativeLink(href);
+          anchor.title = `Link ready: ${label}`;
+          const hadFocus = document.activeElement === lookup;
+          lookup.replaceWith(anchor);
+          if (hadFocus) anchor.focus();
+        } else {
+          lookup.title = `${label} unavailable`;
+          lookup.setAttribute('aria-label', lookup.title);
+          lookup.removeAttribute('aria-busy');
+          lookup.tabIndex = -1;
+          lookup.style.cursor = 'default';
+        }
+      });
+      lookup.addEventListener('keydown', (event) => {
+        if (!['Enter', ' '].includes(event.key)) return;
+        event.preventDefault();
+        lookup.click();
+      });
+      icons.append(lookup);
+    }
+  };
+
+  const indexPagePosters = () => {
+    const base = new URL(location.href);
+    for (const link of document.querySelectorAll('a[href*="/torrent/"]')) {
+      const image = link.querySelector('img[src*="/static/movie/"]');
+      if (!image) continue;
+      const target = sameOriginUrl(link.getAttribute('href'), base);
+      const poster = posterUrl(image.getAttribute('src'), base);
+      if (target && poster) pagePosters.set(target.pathname, poster);
+    }
+  };
+
   const enhanceRows = (root = document, preferences = settings) => {
     for (const row of findResultRows(root)) {
-      const headers = row.closest('table')?.rows[0]?.cells;
-      const index = [...(headers ?? [])].findIndex((cell) =>
-        /^(S\.|Seeds|Seeders)$/i.test(text(cell)),
-      );
-      const seedCell = row.querySelector('[data-seeders]') ?? row.cells?.[index];
+      const headers = nativeCells(row.closest('table')?.rows[0]);
+      const index = headers.findIndex((cell) => /^(S\.|Seeds|Seeders)$/i.test(text(cell)));
+      const seedCell = row.querySelector('[data-seeders]') ?? nativeCells(row)[index];
       const count = (row.dataset.seeders ?? seedCell?.dataset.seeders ?? text(seedCell))
         .trim()
         .replace(/,/g, '');
@@ -298,36 +621,99 @@
         delete row.dataset.rargbSeedHidden;
       }
 
-      const icon = row.cells?.[0]?.querySelector('img');
-      if (!icon || row.querySelector('[data-rargb-preview]') || preferences.thumbnailMode === 'off')
-        continue;
-      const source = row.matches('[data-thumbnail], [data-preview]')
-        ? row
-        : row.querySelector('[data-thumbnail], [data-preview]');
-      const url = sameOriginUrl(
-        source?.dataset.thumbnail || source?.dataset.preview,
-        new URL(location.href),
-      );
-      if (!url) continue;
+      addDownloadIcons(row, preferences);
+      if (preferences.thumbnailMode === 'off') continue;
+      const thumbCell = addResultColumn(row, {
+        marker: 'data-rargb-thumb',
+        label: 'Thumb',
+        afterCategory: true,
+      });
+      if (!thumbCell) continue;
+      thumbCell.style.cssText =
+        'text-align:center;vertical-align:middle;width:46px;min-width:46px;padding:3px';
+      const details = detailUrl(row);
+      const url = previewUrl(row) ?? pagePosters.get(details?.pathname);
       const control = document.createElement('span');
       control.dataset.rargbPreview = '';
-      const show = () => {
+      control.style.cssText =
+        'display:inline-grid;place-items:center;width:40px;height:60px;box-sizing:border-box;border-radius:4px;overflow:hidden;vertical-align:middle';
+      control.style.backgroundColor = '#d6e5f0';
+      control.style.color = '#52657d';
+      const placeholder = (label, symbol) => {
+        const marker = document.createElement('span');
+        marker.setAttribute('role', 'img');
+        marker.setAttribute('aria-label', label);
+        marker.title = label;
+        marker.textContent = symbol;
+        control.replaceChildren(marker);
+      };
+      const show = async () => {
+        placeholder('Loading preview', '…');
+        const poster = url ?? (await detailResources(details))?.poster;
+        if (!poster) {
+          placeholder('Preview unavailable', '–');
+          return;
+        }
         const image = document.createElement('img');
-        image.src = url.href;
         image.alt = 'Result thumbnail';
         image.loading = 'lazy';
-        image.style.cssText = 'max-width:90px;max-height:90px;vertical-align:middle';
-        control.replaceChildren(image);
+        image.referrerPolicy = 'no-referrer';
+        image.style.cssText = 'display:block;width:40px;height:60px;object-fit:contain';
+        image.addEventListener(
+          'error',
+          () => {
+            placeholder('Preview unavailable', '–');
+          },
+          { once: true },
+        );
+        image.src = poster.href;
+        if (preferences.thumbnailAction === 'modal') {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.setAttribute('aria-label', 'Open full-size thumbnail');
+          button.style.cssText = 'padding:0;border:0;background:none;cursor:zoom-in';
+          button.append(image);
+          button.addEventListener('click', () => showFullPoster(poster, button));
+          control.replaceChildren(button);
+        } else if (preferences.thumbnailAction === 'detail' && details) {
+          const link = document.createElement('a');
+          link.href = details.href;
+          link.setAttribute('aria-label', 'Open result detail page');
+          link.append(image);
+          control.replaceChildren(link);
+        } else {
+          control.replaceChildren(image);
+        }
       };
-      if (preferences.thumbnailMode === 'always') show();
-      else {
+      if (!url && !details) placeholder('Preview unavailable', '–');
+      else if (preferences.thumbnailMode === 'always' && url) void show();
+      else if (
+        preferences.thumbnailMode === 'always' &&
+        typeof IntersectionObserver === 'function'
+      ) {
+        placeholder('Preview pending', '…');
+        control.addEventListener('rargb-preview-visible', show, { once: true });
+        previewObserver ??= new IntersectionObserver(
+          (entries, observer) => {
+            for (const entry of entries) {
+              if (!entry.isIntersecting) continue;
+              observer.unobserve(entry.target);
+              entry.target.dispatchEvent(new Event('rargb-preview-visible'));
+            }
+          },
+          { rootMargin: '120px' },
+        );
+        previewObserver.observe(control);
+      } else {
         const button = document.createElement('button');
         button.type = 'button';
-        button.textContent = 'Preview';
+        button.textContent = 'View';
+        button.setAttribute('aria-label', 'View thumbnail');
+        button.style.cssText = 'font:inherit;max-width:100%;padding:2px 3px;cursor:pointer';
         button.addEventListener('click', show);
         control.append(button);
       }
-      (icon.closest('a') ?? icon).after(control);
+      thumbCell.append(control);
     }
   };
 
@@ -377,7 +763,7 @@
     if (row.dataset.torrentId) return `id:${row.dataset.torrentId}`;
     const link =
       row.querySelector('a[href*="/torrent/"]') ??
-      row.cells?.[1]?.querySelector('a[href]') ??
+      titleCell(row)?.querySelector('a[href]') ??
       row.querySelector('a[href]');
     if (!link) return `html:${row.textContent.trim()}`;
     try {
@@ -495,6 +881,8 @@
 
   const sanitiseRow = (row, destinationDocument = document) => {
     const clone = destinationDocument.importNode(row, true);
+    const preview = previewUrl(row);
+    if (preview) clone.dataset.thumbnail = preview.href;
     clone
       .querySelectorAll('script, style, iframe, object, embed, svg, math, form, link, meta, base')
       .forEach((node) => node.remove());
@@ -675,15 +1063,83 @@
     return { controller, observer, status };
   };
 
-  const addResultPreferences = () => {
+  const addResultPreferences = ({
+    onSave = saveSettings,
+    reload = () => location.reload(),
+  } = {}) => {
     const container = resultContainer();
     if (!container) return;
+    const opener = document.createElement('button');
+    opener.type = 'button';
+    opener.className = 'rargb-settings-open';
+    opener.textContent = 'RARGB Enhanced settings';
+    opener.setAttribute('aria-haspopup', 'dialog');
+    opener.setAttribute('aria-expanded', 'false');
+    opener.setAttribute('aria-controls', 'rargb-settings-dialog');
+    const dialog = document.createElement('dialog');
+    dialog.id = 'rargb-settings-dialog';
+    dialog.className = 'rargb-settings';
+    dialog.setAttribute('aria-labelledby', 'rargb-settings-heading');
+    const backdrop = document.createElement('div');
+    backdrop.className = 'rargb-settings-backdrop';
+    backdrop.hidden = true;
+    const style = document.createElement('style');
+    style.textContent = `
+      .rargb-settings-open, .rargb-settings button {
+        font: inherit; cursor: pointer; border: 1px solid #b3c7e0;
+        border-radius: 8px; background: #eef5ff; color: #183f72; padding: 8px 12px;
+      }
+      .rargb-settings-open { margin: 8px 0; }
+      .rargb-settings {
+        box-sizing: border-box; width: min(480px, calc(100% - 32px)); max-height: calc(100% - 32px);
+        padding: 24px; border: 1px solid #c5d5e9; border-radius: 16px;
+        background: #fbfdff; color: #182940; box-shadow: 0 24px 70px #091e3d55;
+        font: 14px/1.5 system-ui, sans-serif; text-align: left;
+      }
+      .rargb-settings::backdrop { background: #10234465; backdrop-filter: blur(6px); }
+      #rargb-settings-dialog[open] { display: block !important; }
+      #rargb-settings-dialog:not([open]), .rargb-settings-backdrop[hidden] { display: none !important; }
+      .rargb-settings-backdrop { position: fixed; inset: 0; z-index: 2147483646; background: #10234465; backdrop-filter: blur(6px); }
+      #rargb-settings-dialog.rargb-settings-fallback {
+        position: fixed; inset: 50% auto auto 50%; margin: 0; transform: translate(-50%, -50%);
+        z-index: 2147483647;
+      }
+      .rargb-settings h2 { color: inherit; font: 650 21px/1.3 system-ui, sans-serif; margin: 0 0 14px; }
+      .rargb-settings fieldset {
+        min-width: 0; padding: 8px 12px 10px; margin: 0 0 12px;
+        border: 1px solid #d5e1ef; border-radius: 10px; background: #f3f7fc;
+      }
+      .rargb-settings legend { padding: 0 6px; font-weight: 650; color: #234974; }
+      .rargb-settings label { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 6px 0; }
+      .rargb-settings select, .rargb-settings input[type="number"] {
+        max-width: 50%; font: inherit; color: inherit; background: #fff;
+        border: 1px solid #b3c7e0; border-radius: 6px; padding: 4px 6px;
+      }
+      .rargb-settings footer { display: flex; justify-content: flex-end; gap: 8px; background: none; }
+      .rargb-settings button[type="submit"] { background: #2457a2; color: #fff; border-color: #2457a2; }
+      .rargb-settings :focus-visible, .rargb-settings-open:focus-visible { outline: 2px solid #225bb0; outline-offset: 2px; }
+    `;
+    const heading = document.createElement('h2');
+    heading.id = 'rargb-settings-heading';
+    heading.textContent = 'RARGB Enhanced settings';
     const panel = document.createElement('form');
-    panel.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:8px 0';
-    const field = (caption, input) => {
+    const group = (caption) => {
+      const section = document.createElement('fieldset');
+      const legend = document.createElement('legend');
+      legend.textContent = caption;
+      section.append(legend);
+      panel.append(section);
+      return section;
+    };
+    const previews = group('Previews');
+    const filters = group('Result filters');
+    const browsing = group('Browsing');
+    const downloads = group('Downloads');
+    const diagnostics = group('Diagnostics');
+    const field = (section, caption, input) => {
       const label = document.createElement('label');
-      label.append(caption, ' ', input);
-      panel.append(label);
+      label.append(caption, input);
+      section.append(label);
     };
     const thumbnails = document.createElement('select');
     for (const [value, label] of [
@@ -694,7 +1150,17 @@
       thumbnails.add(new Option(label, value));
     }
     thumbnails.value = settings.thumbnailMode;
-    field('Thumbnails', thumbnails);
+    field(previews, 'Thumbnails', thumbnails);
+    const thumbnailAction = document.createElement('select');
+    for (const [value, label] of [
+      ['modal', 'Open full-size preview'],
+      ['detail', 'Open detail page'],
+      ['none', 'No action'],
+    ]) {
+      thumbnailAction.add(new Option(label, value));
+    }
+    thumbnailAction.value = settings.thumbnailAction;
+    field(previews, 'On thumbnail click', thumbnailAction);
     const seeders = document.createElement('input');
     seeders.type = 'number';
     seeders.min = '0';
@@ -702,7 +1168,7 @@
     seeders.required = true;
     seeders.value = String(settings.minimumSeeders);
     seeders.style.width = '6em';
-    field('Minimum seeders (0 = off)', seeders);
+    field(filters, 'Minimum seeders (0 = off)', seeders);
     const pagination = document.createElement('select');
     for (const [value, label] of [
       ['auto', 'Automatic'],
@@ -716,28 +1182,139 @@
         ? 'manual'
         : 'auto'
       : 'off';
-    field('Pagination', pagination);
+    field(browsing, 'Pagination', pagination);
+    const toggles = [
+      [filters, 'hideAdultContent'],
+      [filters, 'respectExplicitAdultFilters'],
+      [browsing, 'automaticSeedSorting'],
+      [downloads, 'downloadMagnet'],
+      [downloads, 'downloadTorrent'],
+      [diagnostics, 'debugLogging'],
+    ].map(([section, key]) => {
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = settings[key];
+      field(section, SETTING_LABELS[key], input);
+      return [key, input];
+    });
+    const footer = document.createElement('footer');
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.textContent = 'Cancel';
     const save = document.createElement('button');
-    save.textContent = 'Apply';
-    panel.append(save);
+    save.type = 'submit';
+    save.textContent = 'Save settings';
+    const status = document.createElement('p');
+    status.setAttribute('role', 'alert');
+    status.hidden = true;
+    footer.append(cancel, save);
+    panel.append(status, footer);
+    dialog.append(heading, panel);
+    let fallback = false;
+    const close = () => {
+      if (!fallback) {
+        dialog.close();
+        return;
+      }
+      dialog.removeAttribute('open');
+      dialog.dispatchEvent(new Event('close'));
+    };
+    const open = () => {
+      if (dialog.hasAttribute('open')) return;
+      // Give the essential visibility rules priority over the mirror's own styles.
+      dialog.style.setProperty('display', 'block', 'important');
+      dialog.style.setProperty('visibility', 'visible', 'important');
+      dialog.style.setProperty('opacity', '1', 'important');
+      try {
+        dialog.showModal?.();
+      } catch (error) {
+        logger.debug('Native settings dialog could not open.', error);
+      }
+      fallback = !dialog.hasAttribute('open');
+      if (fallback) {
+        dialog.classList.add('rargb-settings-fallback');
+        dialog.setAttribute('role', 'dialog');
+        dialog.setAttribute('aria-modal', 'true');
+        backdrop.hidden = false;
+        dialog.setAttribute('open', '');
+      }
+      opener.setAttribute('aria-expanded', 'true');
+      thumbnails.focus();
+    };
+    window.addEventListener(
+      'click',
+      (event) => {
+        if (!event.composedPath().includes(opener)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        open();
+      },
+      { capture: true },
+    );
+    cancel.addEventListener('click', close);
+    backdrop.addEventListener('click', close);
+    dialog.addEventListener('keydown', (event) => {
+      if (!fallback) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        close();
+      } else if (event.key === 'Tab') {
+        const controls = [...panel.elements].filter(
+          (input) => !input.disabled && input.tabIndex >= 0,
+        );
+        const boundary = event.shiftKey ? controls[0] : controls.at(-1);
+        if (document.activeElement === boundary) {
+          event.preventDefault();
+          (event.shiftKey ? controls.at(-1) : controls[0])?.focus();
+        }
+      }
+    });
+    dialog.addEventListener('close', () => {
+      dialog.style.removeProperty('display');
+      dialog.style.removeProperty('visibility');
+      dialog.style.removeProperty('opacity');
+      backdrop.hidden = true;
+      dialog.classList.remove('rargb-settings-fallback');
+      opener.setAttribute('aria-expanded', 'false');
+      for (const input of panel.elements) {
+        if (input.type === 'checkbox') input.checked = input.defaultChecked;
+      }
+      thumbnails.value = settings.thumbnailMode;
+      thumbnailAction.value = settings.thumbnailAction;
+      seeders.value = String(settings.minimumSeeders);
+      pagination.value = settings.infiniteScrolling
+        ? settings.manualPagination
+          ? 'manual'
+          : 'auto'
+        : 'off';
+      status.hidden = true;
+      opener.focus();
+    });
+    for (const [key, input] of toggles) input.defaultChecked = settings[key];
     panel.addEventListener('submit', async (event) => {
       event.preventDefault();
       save.disabled = true;
       try {
-        await saveSettings({
+        await onSave({
           ...settings,
+          ...Object.fromEntries(toggles.map(([key, input]) => [key, input.checked])),
           thumbnailMode: thumbnails.value,
+          thumbnailAction: thumbnailAction.value,
           minimumSeeders: seeders.valueAsNumber,
           infiniteScrolling: pagination.value !== 'off',
           manualPagination: pagination.value === 'manual',
         });
-        location.reload();
+        reload();
       } catch {
         save.disabled = false;
-        save.textContent = 'Retry saving';
+        status.textContent = 'Could not save settings. Try again.';
+        status.hidden = false;
       }
     });
-    (container.closest('table') ?? container).before(panel);
+    document.head.append(style);
+    document.body.append(backdrop, dialog);
+    (container.closest('table') ?? container).before(opener);
+    return { opener, dialog, open };
   };
   const seedSortLink = (root = document) => {
     const links = [...root.querySelectorAll('a[href]')];
@@ -795,12 +1372,13 @@
   const initialise = async () => {
     settings = await loadSettings();
     logger.debug('Initialising.', settings);
-    await registerMenus().catch((error) =>
+    filterRows();
+    if (settings.thumbnailMode !== 'off') indexPagePosters();
+    enhanceRows();
+    const preferences = addResultPreferences();
+    await registerMenus(preferences?.open).catch((error) =>
       logger.warn('Could not register settings menus.', error),
     );
-    filterRows();
-    enhanceRows();
-    addResultPreferences();
     observeInsertedRows();
 
     if (settings.automaticSeedSorting) {
@@ -816,9 +1394,12 @@
 
   const testApi = {
     DEFAULT_SETTINGS,
+    addResultPreferences,
     appendUniqueRows,
     categoryEvidence,
     createPaginationController,
+    detailResources,
+    indexPagePosters,
     enableInfiniteScrolling,
     enhanceRows,
     filterRows,
@@ -828,6 +1409,7 @@
     isAdultRow,
     loadSettings,
     normaliseSettings,
+    registerMenus,
     resetSettings,
     resolveApi,
     sanitiseRow,

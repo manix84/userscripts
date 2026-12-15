@@ -1,6 +1,6 @@
 # 📜 RARGB Enhanced
 
-Version **0.2.1** — a configurable userscript that enhances RARGB browsing with category-aware adult-content filtering, infinite scrolling, server-side seed sorting and script-menu preferences.
+Version **0.3.0** — a configurable userscript that enhances RARGB browsing with category-aware adult-content filtering, infinite scrolling, server-side seed sorting and script-menu preferences.
 
 > [!IMPORTANT]
 > Live compatibility is currently unverified. On 15 December 2026, automated inspection of `https://rargb.to` received a Cloudflare challenge rather than the results DOM. The implementation uses conservative adapters based on representative RARBG-style markup, keeps native pagination visible, and fails safely when expected structures are absent.
@@ -24,7 +24,11 @@ The script runs on `rargb.to` and the 36 HTTPS mirror hosts listed in the [users
 
 ## ⚙️ Configuration
 
-Use the controls above the results to set thumbnails, minimum seeders, and pagination mode. Apply saves the settings and reloads the page. Thumbnail controls appear beside the category image when the result provides a same-origin URL in `data-thumbnail` or `data-preview`. A minimum of 0 disables the seeder filter. Unknown counts stay visible.
+Under **Previews**, choose whether clicking a loaded thumbnail opens the original image in a modal, opens the result details, or does nothing. Under **Downloads**, independently enable the magnet and `.torrent` icons. The Downloads column appears when either option is on. If a link is missing from the listing, the first click looks it up on the same-origin detail page and the second opens the resolved link. Entries without a matching link show an unavailable icon.
+
+The download controls use [Material Design Icons](https://github.com/Templarian/MaterialDesign) under the [Apache 2.0 licence](./LICENSE-MDI.txt).
+
+Open **RARGB Enhanced settings** above the results. The dialog groups previews, result filters, browsing, and diagnostics. Saving reloads the page. Thumbnail previews appear in the **Thumb** column after **Cat.** If a result has no image in the listing, the script reuses a matching recommended poster or looks for a poster on the same-origin detail page. Detail lookups run on click or when a row nears the viewport in **Always show** mode. Some entries have no recognised poster. A minimum of 0 disables the seeder filter. Unknown counts stay visible.
 
 Open the userscript manager's commands menu on RARGB. Each toggle displays its current state.
 
@@ -56,6 +60,6 @@ If the script does not recognise the current results page, use the website norma
 
 ## 🔒 Privacy and security
 
-Preferences stay in userscript-manager storage. The script includes no analytics, tracking or credentials. Infinite scrolling makes only same-origin requests that correspond to native pagination links. Fetched rows are parsed as HTML, dangerous elements and inline event handlers are removed, and fetched scripts are never executed.
+Preferences stay in userscript-manager storage. The script includes no analytics, tracking or credentials. Pagination and thumbnail detail lookups make same-origin requests. HTTPS preview URLs supplied directly by listing rows may use a separate image host and are requested without a referrer. Fetched rows are parsed as HTML, dangerous elements and inline event handlers are removed, and fetched scripts are never executed.
 
 See the [changelog](./CHANGELOG.md) for release history.

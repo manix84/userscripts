@@ -4,9 +4,9 @@ A collection of configurable, independently installable browser userscripts that
 
 ## Available userscripts
 
-| Userscript                                           | Version | Description                                                                                              | Install                                                                                                             |
-| ---------------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| [RARGB Enhanced](./scripts/rargb-enhanced/README.md) | 0.1.0   | Adult-content filtering, infinite scrolling, native seed sorting and configurable preferences for RARGB. | [Install](https://raw.githubusercontent.com/manix84/userscripts/main/scripts/rargb-enhanced/rargb-enhanced.user.js) |
+| Userscript                                           | Version | Description                                                                                              | Install                                                                                                             | Source                                                         |
+| ---------------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| [RARGB Enhanced](./scripts/rargb-enhanced/README.md) | 0.1.0   | Adult-content filtering, infinite scrolling, native seed sorting and configurable preferences for RARGB. | [Install](https://raw.githubusercontent.com/manix84/userscripts/main/scripts/rargb-enhanced/rargb-enhanced.user.js) | [View source](./scripts/rargb-enhanced/rargb-enhanced.user.js) |
 
 ## Supported managers
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RARGB Enhanced
 // @namespace    https://github.com/manix84/userscripts
-// @version      0.3.0
+// @version      0.4.0
 // @description  Enhances RARGB with adult-content filtering, infinite scrolling, seed sorting and configurable preferences.
 // @author       manix84
 // @match        https://rargb.to/*
@@ -45,12 +45,10 @@
 // @grant        GM.setValue
 // @grant        GM.deleteValue
 // @grant        GM.registerMenuCommand
-// @grant        GM.unregisterMenuCommand
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_deleteValue
 // @grant        GM_registerMenuCommand
-// @grant        GM_unregisterMenuCommand
 // @run-at       document-idle
 // @homepageURL  https://manix84.github.io
 // @supportURL   https://github.com/manix84/userscripts/issues
@@ -65,16 +63,20 @@
   const PREFIX = '[RARGB Enhanced]';
   const SETTINGS_KEY = 'settings';
   const MANUAL_SORT_KEY = 'rargb-enhanced:manual-sort';
+  const SORT_ATTEMPT_KEY = 'rargb-enhanced:sort-attempt';
   const DEFAULT_SETTINGS = Object.freeze({
     hideAdultContent: true,
     respectExplicitAdultFilters: true,
     infiniteScrolling: true,
-    automaticSeedSorting: true,
+    sortField: 'seeders',
+    sortDirection: 'desc',
     debugLogging: false,
     thumbnailMode: 'click',
     thumbnailAction: 'modal',
+    thumbnailZoom: 'click',
     downloadMagnet: false,
     downloadTorrent: false,
+    highlightPacks: true,
     minimumSeeders: 0,
     manualPagination: false,
   });
@@ -82,11 +84,11 @@
     hideAdultContent: 'Hide adult content',
     respectExplicitAdultFilters: 'Respect explicit adult filters',
     infiniteScrolling: 'Infinite scrolling',
-    automaticSeedSorting: 'Automatically sort by seeds',
     debugLogging: 'Debug logging',
     manualPagination: 'Load more button mode',
     downloadMagnet: 'Show magnet icon',
     downloadTorrent: 'Show .torrent icon',
+    highlightPacks: 'Highlight likely packs',
   });
   const RESULT_ROW_SELECTORS = [
     '[data-torrent-id]',
@@ -96,8 +98,11 @@
   ];
 
   let settings = { ...DEFAULT_SETTINGS };
-  let menuIds = [];
-  let menusRegistered = false;
+  let packsOnly = false;
+  const PACK_RELOAD_KEY = 'rargbEnhancedPacksOnReload';
+  const MAX_PACK_PAGES_PER_BATCH = 5;
+  const PAGE_RETRY_WINDOW_MS = 300_000;
+  const hiddenByScript = new WeakSet();
 
   const logger = {
     debug: (...values) => settings.debugLogging && console.debug(PREFIX, ...values),
@@ -113,7 +118,6 @@
       setValue: scope.GM_setValue,
       deleteValue: scope.GM_deleteValue,
       registerMenuCommand: scope.GM_registerMenuCommand,
-      unregisterMenuCommand: scope.GM_unregisterMenuCommand,
     };
     const resolve = (name) =>
       typeof modern[name] === 'function'
@@ -127,7 +131,6 @@
       setValue: async (key, value) => (resolve('setValue') ?? (() => undefined))(key, value),
       deleteValue: async (key) => (resolve('deleteValue') ?? (() => undefined))(key),
       registerMenuCommand: resolve('registerMenuCommand'),
-      unregisterMenuCommand: resolve('unregisterMenuCommand'),
     };
   };
 
@@ -136,17 +139,25 @@
     const choices = {
       thumbnailMode: ['off', 'click', 'always'],
       thumbnailAction: ['modal', 'detail', 'none'],
+      thumbnailZoom: ['click', 'hover', 'off'],
+      sortDirection: ['asc', 'desc'],
     };
     return Object.fromEntries(
       Object.entries(DEFAULT_SETTINGS).map(([key, fallback]) => [
         key,
         choices[key]?.includes(value[key])
           ? value[key]
-          : key === 'minimumSeeders' && Number.isSafeInteger(value[key]) && value[key] >= 0
-            ? value[key]
-            : typeof fallback === 'boolean' && typeof value[key] === 'boolean'
+          : key === 'sortField'
+            ? typeof value.sortField === 'string' && /^[a-z0-9_-]{1,40}$/i.test(value.sortField)
+              ? value.sortField.toLowerCase()
+              : value.automaticSeedSorting === false
+                ? 'site'
+                : fallback
+            : key === 'minimumSeeders' && Number.isSafeInteger(value[key]) && value[key] >= 0
               ? value[key]
-              : fallback,
+              : typeof fallback === 'boolean' && typeof value[key] === 'boolean'
+                ? value[key]
+                : fallback,
       ]),
     );
   };
@@ -171,53 +182,8 @@
     return { ...DEFAULT_SETTINGS };
   };
 
-  const unregisterMenus = async (api) => {
-    if (!api.unregisterMenuCommand) {
-      return;
-    }
-    await Promise.all(
-      menuIds.map(async (id) => {
-        try {
-          await api.unregisterMenuCommand(id);
-        } catch (error) {
-          logger.warn('Could not unregister menu command.', error);
-        }
-      }),
-    );
-    menuIds = [];
-    menusRegistered = false;
-  };
-
-  const registerMenus = async (openSettings, onChange = () => globalThis.location?.reload()) => {
-    const api = resolveApi();
-    if (!api.registerMenuCommand) return;
-    if (menusRegistered && !api.unregisterMenuCommand) return;
-    await unregisterMenus(api);
-    if (openSettings) {
-      const settingsId = await api.registerMenuCommand(
-        'Open RARGB Enhanced settings',
-        openSettings,
-      );
-      if (settingsId !== undefined) menuIds.push(settingsId);
-    }
-
-    for (const key of Object.keys(SETTING_LABELS)) {
-      const state = settings[key] ? 'Enabled' : 'Disabled';
-      const id = await api.registerMenuCommand(`${SETTING_LABELS[key]}: ${state}`, async () => {
-        settings = await saveSettings({ ...settings, [key]: !settings[key] }, api);
-        await registerMenus(openSettings, onChange);
-        onChange(key, settings[key]);
-      });
-      if (id !== undefined) menuIds.push(id);
-    }
-
-    const resetId = await api.registerMenuCommand('Reset settings to defaults', async () => {
-      settings = await resetSettings(api);
-      await registerMenus(openSettings, onChange);
-      onChange('reset', settings);
-    });
-    if (resetId !== undefined) menuIds.push(resetId);
-    menusRegistered = true;
+  const registerSettingsMenu = async (openSettings, api = resolveApi()) => {
+    if (openSettings) await api.registerMenuCommand?.('Open RARGB Enhanced settings', openSettings);
   };
 
   const text = (element) => element?.textContent?.trim() ?? '';
@@ -226,22 +192,25 @@
       (cell) => !cell.matches('[data-rargb-thumb], [data-rargb-downloads]'),
     );
   const titleCell = (row) => nativeCells(row)[1];
+  const labelledCell = (row, label) => {
+    const index = nativeCells(row.closest('table')?.rows[0]).findIndex(
+      (cell) => text(cell) === label,
+    );
+    return nativeCells(row)[index];
+  };
   const isAdultLabel = (value) =>
     /(^|\W)(adult|xxx|porn)(\W|$)/i.test(value ?? '') &&
     !/\b(?:non|no|not)[\s-]+(?:adult|xxx|porn)\b/i.test(value ?? '');
 
   const categoryEvidence = (row) => {
-    const table = row.closest('table');
-    const headers = nativeCells(table?.rows[0]);
-    const index = headers.findIndex((cell) => text(cell) === 'Category');
-    const category = nativeCells(row)[index];
+    const category = labelledCell(row, 'Category');
     const title = titleCell(row);
     const metadata = [
       ...row.querySelectorAll('[data-category], [data-category-name], .category'),
     ].filter((element) => element !== title && !title?.contains(element));
     const sources = [row, category, row.cells?.[0], ...metadata];
     sources.push(...(category?.querySelectorAll('a, img') ?? []));
-    if (index > 0 || row.cells?.[0]?.querySelector('img')) {
+    if (category || row.cells?.[0]?.querySelector('img')) {
       sources.push(...(row.cells?.[0]?.querySelectorAll('a, img') ?? []));
     }
     return [...new Set(sources.filter(Boolean))]
@@ -262,6 +231,148 @@
   };
 
   const isAdultRow = (row) => isAdultLabel(categoryEvidence(row));
+
+  const packKind = (row) => {
+    const category = text(labelledCell(row, 'Category'));
+    const title = text(titleCell(row)?.querySelector('a[href]')).replace(/[._]/g, ' ');
+    if (/^(?:tv|television)(?:\b|\/)/i.test(category)) {
+      if (/\bS\d{1,2}[\s-]*E\d|\b\d{1,2}x\d|\bepisode\s+\d/i.test(title)) return null;
+      if (
+        /\b(?:S\d{1,2}|season\s+\d{1,2}|complete\s+(?:series|seasons?)|(?:series|season)\s+pack|all\s+seasons)\b/i.test(
+          title,
+        )
+      )
+        return 'tv';
+    }
+    if (
+      /^(?:movies?|films?)(?:\b|\/)/i.test(category) &&
+      !/^(?:the\s+)?(?:collection|trilogy|quadrilogy)\s*(?:\(\d{4}\)|\d{4}|$)/i.test(title) &&
+      /\b(?:collection|trilogy|quadrilogy|(?:movie|film)\s+pack)\b/i.test(title)
+    )
+      return 'movie';
+    return null;
+  };
+
+  const updateRowVisibility = (row) => {
+    const hide =
+      row.hasAttribute('data-rargb-seed-hidden') || row.hasAttribute('data-rargb-pack-hidden');
+    if (hide && !row.hidden) {
+      row.hidden = true;
+      hiddenByScript.add(row);
+    } else if (!hide && hiddenByScript.delete(row)) {
+      row.hidden = false;
+    }
+  };
+
+  const highlightPackRow = (row, enabled) => {
+    if (!enabled) {
+      delete row.dataset.rargbPackHighlight;
+      row.style.removeProperty('--rargb-pack-background');
+      return;
+    }
+    if ('rargbPackHighlight' in row.dataset) return;
+
+    const cell = titleCell(row);
+    const original = [cell, row]
+      .filter(Boolean)
+      .map((element) => getComputedStyle(element).backgroundColor)
+      .map((colour) => colour.match(/^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/))
+      .find(Boolean);
+    const channels = original
+      ? original.slice(1).map(Number)
+      : row.rowIndex % 2
+        ? [228, 241, 249]
+        : [220, 236, 247];
+    const min = Math.min(...channels);
+    const max = Math.max(...channels);
+    // A 135° hue with the original minimum and maximum channels retains HSL saturation and lightness.
+    row.style.setProperty(
+      '--rargb-pack-background',
+      `rgb(${min}, ${max}, ${Math.round(min + (max - min) / 4)})`,
+    );
+    row.dataset.rargbPackHighlight = '';
+
+    const doc = row.ownerDocument;
+    if (!doc.getElementById('rargb-pack-highlight-style')) {
+      const style = doc.createElement('style');
+      style.id = 'rargb-pack-highlight-style';
+      style.textContent =
+        'tr[data-rargb-pack-highlight] > td { background-color: var(--rargb-pack-background) !important; }';
+      doc.head.append(style);
+    }
+  };
+
+  const applyPackPreferences = (row, highlight) => {
+    const kind = highlight || packsOnly ? packKind(row) : null;
+    row.toggleAttribute('data-rargb-pack-hidden', packsOnly && !kind);
+    updateRowVisibility(row);
+    highlightPackRow(row, Boolean(highlight && kind));
+    const badge = row.querySelector('[data-rargb-pack-badge]');
+    if (!highlight || !kind) {
+      badge?.remove();
+      return;
+    }
+    const link = titleCell(row)?.querySelector('a[href]');
+    if (!link) return;
+    const label = badge ?? document.createElement('span');
+    label.dataset.rargbPackBadge = kind;
+    label.textContent = kind === 'tv' ? 'TV pack' : 'Movie pack';
+    label.title = 'Likely pack based on the result title and category';
+    label.style.cssText =
+      'display:inline-block;margin-inline-start:6px;padding:1px 6px;border-radius:4px;background-color:#d2ebda;color:#205834;font-size:.85em;font-weight:600;white-space:nowrap';
+    if (!badge) link.after(label);
+  };
+
+  const keepPacksForSettingsReload = () => {
+    if (!packsOnly) return;
+    try {
+      history.replaceState({ ...history.state, [PACK_RELOAD_KEY]: location.href }, '');
+    } catch {
+      // Filtering can still be enabled again after reloading.
+    }
+  };
+
+  const resetPackFilter = (root = document) => {
+    const filter = root.querySelector('#rargb-pack-filter');
+    if (!filter?.checked) return;
+    filter.checked = false;
+    filter.dispatchEvent(new Event('change'));
+  };
+
+  const addPackFilter = (root = document) => {
+    const container = resultContainer(root);
+    if (!container) return;
+    const filter = root.createElement('input');
+    filter.type = 'checkbox';
+    filter.id = 'rargb-pack-filter';
+    filter.autocomplete = 'off';
+    try {
+      const { [PACK_RELOAD_KEY]: previousUrl, ...previousState } = history.state ?? {};
+      if (previousUrl) history.replaceState(previousState, '');
+      filter.checked = previousUrl === location.href;
+    } catch {
+      filter.checked = false;
+    }
+    const label = root.createElement('label');
+    label.style.cssText =
+      'display:flex;align-items:center;justify-content:flex-end;gap:6px;margin:4px 8px 8px;font:inherit;cursor:pointer';
+    label.append('Packs only', filter);
+    label.title = 'Show likely TV and movie packs';
+    const apply = () => {
+      packsOnly = filter.checked;
+      for (const row of findResultRows(root)) applyPackPreferences(row, settings.highlightPacks);
+    };
+    filter.addEventListener('change', apply);
+    root
+      .querySelector('#searchTorrent')
+      ?.addEventListener('submit', () => resetPackFilter(root), { capture: true });
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted) resetPackFilter(root);
+    });
+    (container.closest('table') ?? container).before(label);
+    apply();
+    return filter;
+  };
 
   const hasExplicitAdultFilter = (url = new URL(globalThis.location.href), root = document) => {
     const categoryParameters = ['category', 'categories', 'cat'];
@@ -427,51 +538,131 @@
     return detailRequests.get(url.href);
   };
 
-  const showFullPoster = (url, trigger) => {
-    const viewer = document.createElement('dialog');
-    viewer.className = 'rargb-settings rargb-poster-viewer';
+  let dismissPoster;
+  const showFullPoster = (url, trigger, { hover = false } = {}) => {
+    dismissPoster?.(false);
+    const viewer = document.createElement(hover ? 'div' : 'dialog');
+    viewer.className = 'rargb-poster-viewer';
     viewer.setAttribute('aria-label', 'Result thumbnail');
+    if (!hover) viewer.setAttribute('open', '');
     viewer.style.cssText =
-      'width:max-content;max-width:calc(100vw - 24px);padding:12px;text-align:right';
+      'position:absolute;inset:auto;top:0;left:0;margin:0;z-index:2147483647;width:max-content;max-width:calc(100vw - 24px);padding:0;border:0;border-radius:8px;overflow:hidden';
+    viewer.style.backgroundColor = '#152235';
+    viewer.style.boxShadow = '0 10px 36px #091e3d66';
     viewer.style.setProperty('display', 'block', 'important');
-    viewer.style.setProperty('visibility', 'visible', 'important');
+    if (hover) viewer.style.setProperty('pointer-events', 'none', 'important');
     const closeButton = document.createElement('button');
     closeButton.type = 'button';
-    closeButton.textContent = 'Close';
-    closeButton.autofocus = true;
+    closeButton.textContent = '×';
+    closeButton.setAttribute('aria-label', 'Close thumbnail');
+    closeButton.style.cssText =
+      'position:absolute;top:6px;right:6px;z-index:1;width:26px;height:26px;padding:0;border:0;border-radius:50%;color:white;font:20px/26px system-ui;cursor:pointer';
+    closeButton.style.backgroundColor = '#152235';
     const poster = document.createElement('img');
     poster.alt = 'Full-size result thumbnail';
     poster.referrerPolicy = 'no-referrer';
     poster.style.cssText =
-      'display:block;width:auto;height:auto;max-width:calc(100vw - 56px);max-height:calc(100vh - 105px);object-fit:contain;margin:8px auto 0';
-    poster.src = url.href;
-    viewer.append(closeButton, poster);
+      'display:block;width:auto;height:auto;max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);object-fit:contain;cursor:zoom-out';
+    if (hover) poster.style.setProperty('pointer-events', 'none', 'important');
+    const thumbnail = trigger.querySelector('img') ?? trigger;
+    if (!hover) viewer.append(closeButton);
+    viewer.append(poster);
     document.body.append(viewer);
-    const dispose = () => {
-      viewer.remove();
-      trigger.focus();
+
+    const position = () => {
+      const anchor = thumbnail.getBoundingClientRect();
+      viewer.style.left = '0px';
+      viewer.style.top = '0px';
+      const frame = viewer.getBoundingClientRect();
+      const edge = 12;
+      const fit = (centre, size, viewport) =>
+        Math.max(edge, Math.min(centre - size / 2, viewport - size - edge));
+      viewer.style.left = `${fit(anchor.left + anchor.width / 2, frame.width, window.innerWidth) - frame.left}px`;
+      viewer.style.top = `${fit(anchor.top + anchor.height / 2, frame.height, window.innerHeight) - frame.top}px`;
     };
-    closeButton.addEventListener('click', dispose);
-    viewer.addEventListener('cancel', (event) => {
-      event.preventDefault();
-      dispose();
+    const onOutsideClick = (event) => {
+      if (!event.composedPath().includes(viewer) && !event.composedPath().includes(trigger))
+        dispose(false);
+    };
+    const onEscape = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        dispose();
+      }
+    };
+    let disposed = false;
+    const dispose = (restoreFocus = !hover) => {
+      if (disposed) return;
+      disposed = true;
+      viewer.remove();
+      window.removeEventListener('resize', position);
+      window.removeEventListener('click', onOutsideClick, true);
+      window.removeEventListener('keydown', onEscape, true);
+      dismissPoster = undefined;
+      if (restoreFocus) trigger.focus({ preventScroll: true });
+    };
+    dismissPoster = dispose;
+    closeButton.addEventListener('click', () => dispose());
+    poster.addEventListener('click', () => dispose());
+    poster.addEventListener('load', position, { once: true });
+    window.addEventListener('resize', position);
+    window.addEventListener('click', onOutsideClick, true);
+    window.addEventListener('keydown', onEscape, true);
+    poster.src = url.href;
+    position();
+    if (!hover) closeButton.focus({ preventScroll: true });
+    return dispose;
+  };
+
+  const enableHoverZoom = (target, loadPoster) => {
+    let close;
+    let activation = 0;
+    let hovered = false;
+    let focused = false;
+    const open = async () => {
+      const current = ++activation;
+      const poster = await loadPoster();
+      if (!poster || current !== activation || !target.isConnected) return;
+      close?.(false);
+      close = showFullPoster(poster, target, { hover: true });
+    };
+    const dismiss = () => {
+      activation += 1;
+      close?.(false);
+    };
+    const enter = () => {
+      if (hovered) return;
+      hovered = true;
+      if (!focused) void open();
+    };
+    const leave = () => {
+      hovered = false;
+      if (!focused) dismiss();
+    };
+    const inside = (node) => node instanceof Node && target.contains(node);
+    target.addEventListener('pointerenter', (event) => {
+      if (event.pointerType !== 'touch') enter();
     });
-    try {
-      viewer.showModal?.();
-    } catch {
-      // Use a fixed overlay when the native dialog cannot open.
-    }
-    if (!viewer.open) {
-      viewer.style.cssText +=
-        ';position:fixed;inset:50% auto auto 50%;margin:0;transform:translate(-50%,-50%);z-index:2147483647;box-shadow:0 0 0 100vmax #10234465;background:#fbfdff';
-      viewer.setAttribute('open', '');
-      viewer.setAttribute('aria-modal', 'true');
-      viewer.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') dispose();
-        if (event.key === 'Tab') event.preventDefault();
-      });
-    }
-    closeButton.focus();
+    target.addEventListener('pointerleave', leave);
+    target.addEventListener('mouseover', (event) => {
+      if (!inside(event.relatedTarget)) enter();
+    });
+    target.addEventListener('mousemove', enter, { capture: true });
+    target.addEventListener('mouseout', (event) => {
+      if (!inside(event.relatedTarget)) leave();
+    });
+    target.addEventListener('focusin', (event) => {
+      if (event.target.matches(':focus-visible')) {
+        focused = true;
+        if (!hovered) void open();
+      }
+    });
+    target.addEventListener('focusout', (event) => {
+      if (!inside(event.relatedTarget)) {
+        focused = false;
+        if (!hovered) dismiss();
+      }
+    });
   };
 
   const addResultColumn = (row, { marker, label, afterCategory = false }) => {
@@ -614,12 +805,11 @@
         .trim()
         .replace(/,/g, '');
       if (/^\d+$/.test(count) && Number(count) < preferences.minimumSeeders) {
-        row.hidden = true;
         row.dataset.rargbSeedHidden = '';
-      } else if ('rargbSeedHidden' in row.dataset) {
-        row.hidden = false;
+      } else {
         delete row.dataset.rargbSeedHidden;
       }
+      applyPackPreferences(row, preferences.highlightPacks);
 
       addDownloadIcons(row, preferences);
       if (preferences.thumbnailMode === 'off') continue;
@@ -639,15 +829,27 @@
         'display:inline-grid;place-items:center;width:40px;height:60px;box-sizing:border-box;border-radius:4px;overflow:hidden;vertical-align:middle';
       control.style.backgroundColor = '#d6e5f0';
       control.style.color = '#52657d';
+      const hoverZoom =
+        preferences.thumbnailZoom === 'hover' ||
+        (preferences.thumbnailAction === 'detail' && preferences.thumbnailZoom !== 'off');
+      const opensDetails = preferences.thumbnailAction === 'detail' && details;
+      const content = opensDetails ? document.createElement('a') : control;
+      if (opensDetails) {
+        content.href = details.href;
+        content.setAttribute('aria-label', 'Open result detail page');
+        content.style.cssText = 'display:grid;place-items:center;width:100%;height:100%';
+        control.append(content);
+      }
       const placeholder = (label, symbol) => {
         const marker = document.createElement('span');
         marker.setAttribute('role', 'img');
         marker.setAttribute('aria-label', label);
         marker.title = label;
         marker.textContent = symbol;
-        control.replaceChildren(marker);
+        if (opensDetails) marker.style.pointerEvents = 'none';
+        content.replaceChildren(marker);
       };
-      const show = async () => {
+      const renderPreview = async () => {
         placeholder('Loading preview', '…');
         const poster = url ?? (await detailResources(details))?.poster;
         if (!poster) {
@@ -659,6 +861,7 @@
         image.loading = 'lazy';
         image.referrerPolicy = 'no-referrer';
         image.style.cssText = 'display:block;width:40px;height:60px;object-fit:contain';
+        if (opensDetails) image.style.pointerEvents = 'none';
         image.addEventListener(
           'error',
           () => {
@@ -667,24 +870,32 @@
           { once: true },
         );
         image.src = poster.href;
-        if (preferences.thumbnailAction === 'modal') {
+        if (
+          preferences.thumbnailAction === 'modal' &&
+          !hoverZoom &&
+          preferences.thumbnailZoom !== 'off'
+        ) {
           const button = document.createElement('button');
           button.type = 'button';
           button.setAttribute('aria-label', 'Open full-size thumbnail');
           button.style.cssText = 'padding:0;border:0;background:none;cursor:zoom-in';
           button.append(image);
           button.addEventListener('click', () => showFullPoster(poster, button));
-          control.replaceChildren(button);
-        } else if (preferences.thumbnailAction === 'detail' && details) {
-          const link = document.createElement('a');
-          link.href = details.href;
-          link.setAttribute('aria-label', 'Open result detail page');
-          link.append(image);
-          control.replaceChildren(link);
+          content.replaceChildren(button);
         } else {
-          control.replaceChildren(image);
+          content.replaceChildren(image);
         }
+        return poster;
       };
+      let pending;
+      const show = () => (pending ??= renderPreview());
+      if (hoverZoom && (url || details)) {
+        if (!opensDetails) {
+          control.tabIndex = 0;
+          control.setAttribute('aria-label', 'Zoom thumbnail');
+        }
+        enableHoverZoom(opensDetails ? content : control, show);
+      }
       if (!url && !details) placeholder('Preview unavailable', '–');
       else if (preferences.thumbnailMode === 'always' && url) void show();
       else if (
@@ -704,6 +915,11 @@
           { rootMargin: '120px' },
         );
         previewObserver.observe(control);
+      } else if (hoverZoom || opensDetails) {
+        placeholder(
+          hoverZoom ? 'Hover to zoom' : 'Open result detail page',
+          hoverZoom ? 'Zoom' : 'Details',
+        );
       } else {
         const button = document.createElement('button');
         button.type = 'button';
@@ -789,53 +1005,58 @@
     }
   };
 
-  const numberedPagination = (root, currentUrl, knownPage) => {
-    let best = { page: knownPage, links: new Map() };
+  const numberedPagers = (root) => {
+    const pagers = new Set(root.querySelectorAll('[id="pager_links"]'));
     for (const link of root.querySelectorAll('a[href]')) {
       if (!/^\d+$/.test(text(link))) continue;
       let pager = link.parentElement;
       while (pager && !pager.matches('body, html')) {
         if (/^Pages:\s*\d/i.test(text(pager))) {
-          const links = new Map();
-          let linkedPage;
-          for (const item of pager.querySelectorAll('a[href]')) {
-            if (!/^\d+$/.test(text(item))) continue;
-            const href = item.getAttribute('href').trim();
-            if (href.startsWith('#')) continue;
-            const url = sameOriginUrl(href, currentUrl);
-            if (!url) continue;
-            const number = Number(text(item));
-            links.set(number, url);
-            if (
-              url.pathname === currentUrl.pathname &&
-              url.search &&
-              [...url.searchParams].every(([key, value]) =>
-                currentUrl.searchParams.getAll(key).includes(value),
-              )
-            ) {
-              linkedPage = number;
-            }
-          }
-          const current = [
-            ...pager.querySelectorAll(
-              '[aria-current="page"], .active, .current, span, strong, b, button[disabled]',
-            ),
-          ].find(
-            (item) =>
-              /^\d+$/.test(text(item)) &&
-              (item.matches('[aria-current="page"], .active, .current') || !item.closest('a')),
-          );
-          const page =
-            knownPage ??
-            (Number(text(current)) ||
-              linkedPage ||
-              Number(currentUrl.searchParams.get('page')) ||
-              1);
-          if (links.size > best.links.size) best = { page, links };
+          pagers.add(pager);
           break;
         }
         pager = pager.parentElement;
       }
+    }
+    return [...pagers];
+  };
+
+  const numberedPagination = (root, currentUrl, knownPage) => {
+    let best = { page: knownPage, links: new Map() };
+    for (const pager of numberedPagers(root)) {
+      const links = new Map();
+      let linkedPage;
+      for (const item of pager.querySelectorAll('a[href]')) {
+        if (!/^\d+$/.test(text(item))) continue;
+        const href = item.getAttribute('href').trim();
+        if (href.startsWith('#')) continue;
+        const url = sameOriginUrl(href, currentUrl);
+        if (!url) continue;
+        const number = Number(text(item));
+        links.set(number, url);
+        if (
+          url.pathname === currentUrl.pathname &&
+          url.search &&
+          [...url.searchParams].every(([key, value]) =>
+            currentUrl.searchParams.getAll(key).includes(value),
+          )
+        ) {
+          linkedPage = number;
+        }
+      }
+      const current = [
+        ...pager.querySelectorAll(
+          '[aria-current="page"], .active, .current, span, strong, b, button[disabled]',
+        ),
+      ].find(
+        (item) =>
+          /^\d+$/.test(text(item)) &&
+          (item.matches('[aria-current="page"], .active, .current') || !item.closest('a')),
+      );
+      const page =
+        knownPage ??
+        (Number(text(current)) || linkedPage || Number(currentUrl.searchParams.get('page')) || 1);
+      if (!best.pager || links.size > best.links.size) best = { page, links, pager, current };
     }
     return best;
   };
@@ -904,17 +1125,25 @@
     return clone;
   };
 
-  const appendUniqueRows = (source, destination, seen = new Set()) => {
+  const appendUniqueRows = (
+    source,
+    destination,
+    seen = new Set(),
+    preferences = settings,
+    onAppend,
+  ) => {
     let appended = 0;
     for (const row of findResultRows(source)) {
       const key = torrentKey(row);
       if (seen.has(key)) continue;
       seen.add(key);
-      destination.append(sanitiseRow(row, destination.ownerDocument));
+      const clone = sanitiseRow(row, destination.ownerDocument);
+      destination.append(clone);
+      onAppend?.(clone);
       appended += 1;
     }
-    filterRows(destination);
-    enhanceRows(destination);
+    filterRows(destination, preferences);
+    enhanceRows(destination, preferences);
     return appended;
   };
 
@@ -928,14 +1157,21 @@
 
   const createPaginationController = ({
     root = document,
-    fetchPage = (url) => fetch(url, { mode: 'same-origin', credentials: 'same-origin' }),
+    fetchPage = (url) =>
+      fetch(url, {
+        mode: 'same-origin',
+        credentials: 'same-origin',
+        signal: AbortSignal.timeout(15_000),
+      }),
     wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+    onPage,
   } = {}) => {
     const destination = resultContainer(root);
     const initialUrl = new URL(location.href);
     initialUrl.hash = '';
     const initialPager = numberedPagination(root, initialUrl);
     const numberedLinks = initialPager.links;
+    let currentPage = initialPager.page;
     let nextUrl = findNextPageUrl(root, initialUrl, initialPager);
     let ended = !nextUrl;
     let inFlight = null;
@@ -967,7 +1203,11 @@
             ([, url]) =>
               url.href === requestedUrl.href || paginationUrl(url, requestedUrl) === null,
           )?.[0];
-          const pager = numberedPagination(page, requestedUrl, knownPage);
+          const pager = numberedPagination(
+            page,
+            requestedUrl,
+            knownPage ?? (currentPage === undefined ? undefined : currentPage + 1),
+          );
           const candidates = [
             findNextPageUrl(page, requestedUrl, pager),
             paginationUrl(numberedLinks.get(pager.page + 1), requestedUrl),
@@ -985,7 +1225,12 @@
             throw new Error('Could not resolve the next advertised results page.');
           }
           for (const [number, url] of pager.links) numberedLinks.set(number, url);
-          const appended = destination ? appendUniqueRows(page, destination, seen) : 0;
+          const rows = [];
+          const appended = destination
+            ? appendUniqueRows(page, destination, seen, settings, (row) => rows.push(row))
+            : 0;
+          currentPage = pager.page;
+          if (currentPage !== undefined) onPage?.(currentPage, rows);
           nextUrl = following;
           ended = !nextUrl;
           return { status: ended ? 'end' : 'loaded', appended };
@@ -1023,28 +1268,141 @@
     const button = root.createElement('button');
     button.type = 'button';
     button.textContent = 'Load more';
-    panel.append(status, ' ', button);
-    (container.closest('table') ?? container).after(panel);
+    const cancelJump = root.createElement('button');
+    cancelJump.type = 'button';
+    cancelJump.textContent = 'Cancel page jump';
+    cancelJump.hidden = true;
+    panel.append(status, ' ', button, ' ', cancelJump);
+    const table = container.closest('table') ?? container;
+    table.after(panel);
 
-    const controller = createPaginationController({ root, ...options });
+    const base = new URL(location.href);
+    const initial = numberedPagination(root, base);
+    const pages = new Map();
+    if (initial.page !== undefined) pages.set(initial.page, findResultRows(root));
+    let lastPage = initial.page;
+    let viewedPage = initial.page;
+    let jumpTarget;
+    let cancelledJump = false;
+    let topPager;
+    let packBatch;
+    let retryTimer;
+    let retryDeadline;
+    let retryDelay = 0;
+    let autoRetryCancelled = false;
+    const clearRetryTimer = () => {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+    };
+    const resetRetries = () => {
+      clearRetryTimer();
+      retryDeadline = undefined;
+      retryDelay = 0;
+      autoRetryCancelled = false;
+    };
+    const scheduleRetry = () => {
+      const now = Date.now();
+      retryDeadline ??= now + PAGE_RETRY_WINDOW_MS;
+      const remaining = retryDeadline - now;
+      if (remaining <= 0) {
+        status.textContent =
+          'Could not load more results. Automatic retries stopped after 5 minutes.';
+        return;
+      }
+      retryDelay += retryDelay < 5_000 ? 1_000 : 5_000;
+      const delay = Math.min(retryDelay, remaining);
+      status.textContent = `Could not load more results. Retrying in ${Math.ceil(delay / 1_000)}s…`;
+      button.textContent = 'Cancel auto-retry';
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        if (panel.isConnected) void load();
+      }, delay);
+    };
+    const resultsPerPage = Math.max(1, findResultRows(root).length);
+    const visibleResults = () => findResultRows(root).filter((row) => !row.hidden).length;
+    const startPackBatch = (target) => {
+      if (visibleResults() >= target) return;
+      packBatch = { target, remaining: MAX_PACK_PAGES_PER_BATCH };
+      void load();
+    };
+    const finishJump = (page) => {
+      if (page !== viewedPage) resetPackFilter(root);
+      viewedPage = page;
+      const anchor = pages.get(page)?.find((row) => row.isConnected && !row.hidden);
+      if (anchor || page === initial.page) {
+        (anchor ?? table).scrollIntoView?.({ block: 'start' });
+        for (const item of topPager?.querySelectorAll('a[href]') ?? []) {
+          if (text(item) === String(page)) item.setAttribute('aria-current', 'page');
+          else item.removeAttribute('aria-current');
+        }
+        status.textContent = `Page ${page}`;
+      } else {
+        status.textContent = `Page ${page} has no visible results.`;
+      }
+    };
+    const controller = createPaginationController({
+      root,
+      ...options,
+      onPage: (number, rows) => {
+        lastPage = number;
+        pages.set(number, rows);
+      },
+    });
     const load = async () => {
       if (button.disabled) return;
+      clearRetryTimer();
+      cancelledJump = false;
       observer?.unobserve(panel);
       button.disabled = true;
-      status.textContent = 'Loading more results…';
       try {
-        await controller.loadNext();
+        do {
+          status.textContent =
+            jumpTarget !== undefined
+              ? `Loading page ${(lastPage ?? 0) + 1} for jump to page ${jumpTarget}…`
+              : packBatch
+                ? `Looking for packs… ${visibleResults()} shown`
+                : 'Loading more results…';
+          const previousPage = lastPage;
+          const currentBatch = packBatch;
+          await controller.loadNext();
+          resetRetries();
+          if (currentBatch && currentBatch === packBatch) currentBatch.remaining -= 1;
+          if (jumpTarget !== undefined && lastPage === previousPage && !controller.ended) break;
+        } while (
+          !controller.ended &&
+          (jumpTarget !== undefined
+            ? !pages.has(jumpTarget) && lastPage < jumpTarget
+            : packBatch && packBatch.remaining > 0 && visibleResults() < packBatch.target)
+        );
+        const target = jumpTarget;
+        jumpTarget = undefined;
+        cancelJump.hidden = true;
+        const finishedBatch = packBatch;
+        packBatch = undefined;
+        if (target !== undefined) {
+          if (pages.has(target)) finishJump(target);
+          else
+            status.textContent = `Could not reach page ${target} in this list. Use its native link to open it directly.`;
+        } else if (packsOnly && finishedBatch) {
+          const count = visibleResults();
+          status.textContent = controller.ended
+            ? `${count} packs shown. No more pages.`
+            : count < finishedBatch.target
+              ? `${count} packs shown. Select Find more packs to check more pages.`
+              : `${count} packs shown.`;
+        } else {
+          status.textContent = controller.ended ? 'All results loaded' : '';
+        }
         if (controller.ended) {
-          status.textContent = 'All results loaded';
           button.hidden = true;
           return;
         }
-        status.textContent = '';
-        button.textContent = 'Load more';
-        observer?.observe(panel);
+        button.textContent = packsOnly ? 'Find more packs' : 'Load more';
+        if (!cancelledJump) observer?.observe(panel);
       } catch {
         status.textContent = 'Could not load more results.';
         button.textContent = 'Retry';
+        if (!cancelledJump && !autoRetryCancelled) scheduleRetry();
       } finally {
         button.disabled = false;
       }
@@ -1053,29 +1411,133 @@
       !preferences.manualPagination && typeof IntersectionObserver === 'function'
         ? new IntersectionObserver(
             (entries) => {
-              if (entries.some((entry) => entry.isIntersecting)) void load();
+              if (
+                !packsOnly &&
+                retryDeadline === undefined &&
+                entries.some((entry) => entry.isIntersecting)
+              )
+                void load();
             },
             { rootMargin: '500px 0px' },
           )
         : null;
-    button.addEventListener('click', load);
+    button.addEventListener('click', () => {
+      if (retryTimer !== undefined) {
+        clearRetryTimer();
+        autoRetryCancelled = true;
+        status.textContent = 'Could not load more results. Automatic retries cancelled.';
+        button.textContent = 'Retry';
+        return;
+      }
+      if (!autoRetryCancelled && retryDeadline !== undefined && Date.now() >= retryDeadline)
+        resetRetries();
+      if (packsOnly && jumpTarget === undefined && !packBatch)
+        startPackBatch(visibleResults() + resultsPerPage);
+      else void load();
+    });
+    cancelJump.addEventListener('click', () => {
+      jumpTarget = undefined;
+      cancelledJump = true;
+      cancelJump.hidden = true;
+      if (retryTimer !== undefined) {
+        resetRetries();
+        status.textContent = 'Page jump cancelled.';
+        button.textContent = packsOnly ? 'Find more packs' : 'Load more';
+      }
+    });
+    window.addEventListener('pagehide', () => {
+      if (retryTimer === undefined) return;
+      resetRetries();
+      autoRetryCancelled = true;
+      button.textContent = 'Retry';
+      status.textContent = 'Could not load more results. Select Retry to continue.';
+    });
+    if (initial.page !== undefined) {
+      const pagers = numberedPagers(root);
+      topPager = pagers.find(
+        (pager) =>
+          Boolean(pager.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+          !pager.contains(table),
+      );
+      if (topPager) {
+        const current = numberedPagination(topPager, base).current;
+        if (current && !current.matches('a')) {
+          const link = root.createElement('a');
+          link.href = base.href;
+          link.textContent = text(current);
+          link.setAttribute('aria-current', 'page');
+          link.style.fontWeight = 'bold';
+          current.replaceWith(link);
+        }
+        for (const pager of pagers) {
+          if (
+            !pager.contains(table) &&
+            table.compareDocumentPosition(pager) & Node.DOCUMENT_POSITION_FOLLOWING
+          ) {
+            pager.style.setProperty('display', 'none', 'important');
+          }
+        }
+        topPager.addEventListener('click', (event) => {
+          const link = event.target.closest?.('a[href]');
+          if (
+            !link ||
+            event.defaultPrevented ||
+            event.button !== 0 ||
+            event.ctrlKey ||
+            event.metaKey ||
+            event.shiftKey ||
+            event.altKey ||
+            !/^\d+$/.test(text(link)) ||
+            !sameOriginUrl(link.getAttribute('href'), base)
+          )
+            return;
+          const page = Number(text(link));
+          if (!pages.has(page) && (controller.ended || page <= lastPage)) return;
+          event.preventDefault();
+          jumpTarget = undefined;
+          packBatch = undefined;
+          cancelJump.hidden = true;
+          if (pages.has(page)) finishJump(page);
+          else {
+            jumpTarget = page;
+            cancelJump.hidden = false;
+            void load();
+          }
+        });
+      }
+    }
     observer?.observe(panel);
+    root.querySelector('#rargb-pack-filter')?.addEventListener('change', () => {
+      if (packsOnly) {
+        if (
+          !controller.ended &&
+          jumpTarget === undefined &&
+          retryTimer === undefined &&
+          button.textContent !== 'Retry'
+        ) {
+          button.textContent = 'Find more packs';
+          startPackBatch(resultsPerPage);
+        }
+        return;
+      }
+      packBatch = undefined;
+      if (retryTimer === undefined && button.textContent !== 'Retry')
+        button.textContent = 'Load more';
+      if (!packsOnly && !controller.ended && !button.disabled && retryDeadline === undefined) {
+        observer?.unobserve(panel);
+        observer?.observe(panel);
+      }
+    });
+    if (packsOnly) startPackBatch(resultsPerPage);
     return { controller, observer, status };
   };
 
   const addResultPreferences = ({
     onSave = saveSettings,
+    onReset = resetSettings,
     reload = () => location.reload(),
+    navigate = (url) => location.assign(url),
   } = {}) => {
-    const container = resultContainer();
-    if (!container) return;
-    const opener = document.createElement('button');
-    opener.type = 'button';
-    opener.className = 'rargb-settings-open';
-    opener.textContent = 'RARGB Enhanced settings';
-    opener.setAttribute('aria-haspopup', 'dialog');
-    opener.setAttribute('aria-expanded', 'false');
-    opener.setAttribute('aria-controls', 'rargb-settings-dialog');
     const dialog = document.createElement('dialog');
     dialog.id = 'rargb-settings-dialog';
     dialog.className = 'rargb-settings';
@@ -1085,11 +1547,10 @@
     backdrop.hidden = true;
     const style = document.createElement('style');
     style.textContent = `
-      .rargb-settings-open, .rargb-settings button {
+      .rargb-settings button {
         font: inherit; cursor: pointer; border: 1px solid #b3c7e0;
         border-radius: 8px; background: #eef5ff; color: #183f72; padding: 8px 12px;
       }
-      .rargb-settings-open { margin: 8px 0; }
       .rargb-settings {
         box-sizing: border-box; width: min(480px, calc(100% - 32px)); max-height: calc(100% - 32px);
         padding: 24px; border: 1px solid #c5d5e9; border-radius: 16px;
@@ -1117,7 +1578,7 @@
       }
       .rargb-settings footer { display: flex; justify-content: flex-end; gap: 8px; background: none; }
       .rargb-settings button[type="submit"] { background: #2457a2; color: #fff; border-color: #2457a2; }
-      .rargb-settings :focus-visible, .rargb-settings-open:focus-visible { outline: 2px solid #225bb0; outline-offset: 2px; }
+      .rargb-settings :focus-visible { outline: 2px solid #225bb0; outline-offset: 2px; }
     `;
     const heading = document.createElement('h2');
     heading.id = 'rargb-settings-heading';
@@ -1152,15 +1613,24 @@
     thumbnails.value = settings.thumbnailMode;
     field(previews, 'Thumbnails', thumbnails);
     const thumbnailAction = document.createElement('select');
-    for (const [value, label] of [
-      ['modal', 'Open full-size preview'],
-      ['detail', 'Open detail page'],
-      ['none', 'No action'],
-    ]) {
+    const interactions = [
+      ['click', 'Click to zoom', 'modal', 'click'],
+      ['hover', 'Hover to zoom', 'none', 'hover'],
+      ['detail', 'Click to open detail page', 'detail', 'off'],
+      ['hover-detail', 'Zoom on hover, details on click', 'detail', 'hover'],
+      ['none', 'No action', 'none', 'off'],
+    ];
+    for (const [value, label] of interactions) {
       thumbnailAction.add(new Option(label, value));
     }
-    thumbnailAction.value = settings.thumbnailAction;
-    field(previews, 'On thumbnail click', thumbnailAction);
+    field(previews, 'Thumbnail interaction', thumbnailAction);
+    const restoreInteraction = () => {
+      const { thumbnailAction: action, thumbnailZoom: zoom } = settings;
+      if (action === 'detail') thumbnailAction.value = zoom === 'off' ? 'detail' : 'hover-detail';
+      else if (zoom === 'hover') thumbnailAction.value = 'hover';
+      else thumbnailAction.value = action === 'modal' && zoom === 'click' ? 'click' : 'none';
+    };
+    restoreInteraction();
     const seeders = document.createElement('input');
     seeders.type = 'number';
     seeders.min = '0';
@@ -1183,10 +1653,46 @@
         : 'auto'
       : 'off';
     field(browsing, 'Pagination', pagination);
+    const sorting = document.createElement('div');
+    sorting.style.cssText = 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px';
+    browsing.append(sorting);
+    const sortField = document.createElement('select');
+    sortField.add(new Option('Site default', 'site'));
+    const sortOptions = availableSorts();
+    for (const [value, option] of sortOptions) sortField.add(new Option(option.label, value));
+    if (settings.sortField !== 'site' && !sortOptions.has(settings.sortField)) {
+      const unavailable = new Option(
+        `${settings.sortField} (unavailable here)`,
+        settings.sortField,
+      );
+      unavailable.disabled = true;
+      sortField.add(unavailable);
+    }
+    const sortDirection = document.createElement('select');
+    sortDirection.add(new Option('Ascending', 'asc'));
+    sortDirection.add(new Option('Descending', 'desc'));
+    const syncDirection = () => {
+      sortDirection.disabled = !sortOptions.has(sortField.value);
+    };
+    const restoreSorting = () => {
+      sortField.value = settings.sortField;
+      sortDirection.value = settings.sortDirection;
+      syncDirection();
+    };
+    for (const [caption, input] of [
+      ['Default sorting', sortField],
+      ['Direction', sortDirection],
+    ]) {
+      field(sorting, caption, input);
+      input.parentElement.style.cssText = 'display:grid;gap:4px;justify-content:stretch';
+      input.style.maxWidth = '100%';
+    }
+    restoreSorting();
+    sortField.addEventListener('change', syncDirection);
     const toggles = [
       [filters, 'hideAdultContent'],
+      [filters, 'highlightPacks'],
       [filters, 'respectExplicitAdultFilters'],
-      [browsing, 'automaticSeedSorting'],
       [downloads, 'downloadMagnet'],
       [downloads, 'downloadTorrent'],
       [diagnostics, 'debugLogging'],
@@ -1198,6 +1704,10 @@
       return [key, input];
     });
     const footer = document.createElement('footer');
+    const reset = document.createElement('button');
+    reset.type = 'button';
+    reset.textContent = 'Reset to defaults';
+    reset.style.marginInlineEnd = 'auto';
     const cancel = document.createElement('button');
     cancel.type = 'button';
     cancel.textContent = 'Cancel';
@@ -1207,10 +1717,11 @@
     const status = document.createElement('p');
     status.setAttribute('role', 'alert');
     status.hidden = true;
-    footer.append(cancel, save);
+    footer.append(reset, cancel, save);
     panel.append(status, footer);
     dialog.append(heading, panel);
     let fallback = false;
+    let previousFocus;
     const close = () => {
       if (!fallback) {
         dialog.close();
@@ -1221,6 +1732,7 @@
     };
     const open = () => {
       if (dialog.hasAttribute('open')) return;
+      previousFocus = document.activeElement;
       // Give the essential visibility rules priority over the mirror's own styles.
       dialog.style.setProperty('display', 'block', 'important');
       dialog.style.setProperty('visibility', 'visible', 'important');
@@ -1238,19 +1750,26 @@
         backdrop.hidden = false;
         dialog.setAttribute('open', '');
       }
-      opener.setAttribute('aria-expanded', 'true');
       thumbnails.focus();
     };
-    window.addEventListener(
-      'click',
-      (event) => {
-        if (!event.composedPath().includes(opener)) return;
-        event.preventDefault();
-        event.stopPropagation();
-        open();
-      },
-      { capture: true },
-    );
+    reset.addEventListener('click', async () => {
+      if (save.disabled) return;
+      reset.disabled = true;
+      save.disabled = true;
+      try {
+        await onReset();
+        for (const key of [MANUAL_SORT_KEY, SORT_ATTEMPT_KEY]) {
+          sessionStorage.removeItem(key);
+        }
+        keepPacksForSettingsReload();
+        reload();
+      } catch {
+        reset.disabled = false;
+        save.disabled = false;
+        status.textContent = 'Could not reset settings. Try again.';
+        status.hidden = false;
+      }
+    });
     cancel.addEventListener('click', close);
     backdrop.addEventListener('click', close);
     dialog.addEventListener('keydown', (event) => {
@@ -1275,12 +1794,12 @@
       dialog.style.removeProperty('opacity');
       backdrop.hidden = true;
       dialog.classList.remove('rargb-settings-fallback');
-      opener.setAttribute('aria-expanded', 'false');
       for (const input of panel.elements) {
         if (input.type === 'checkbox') input.checked = input.defaultChecked;
       }
       thumbnails.value = settings.thumbnailMode;
-      thumbnailAction.value = settings.thumbnailAction;
+      restoreInteraction();
+      restoreSorting();
       seeders.value = String(settings.minimumSeeders);
       pagination.value = settings.infiniteScrolling
         ? settings.manualPagination
@@ -1288,22 +1807,40 @@
           : 'auto'
         : 'off';
       status.hidden = true;
-      opener.focus();
+      previousFocus?.focus({ preventScroll: true });
     });
     for (const [key, input] of toggles) input.defaultChecked = settings[key];
     panel.addEventListener('submit', async (event) => {
       event.preventDefault();
       save.disabled = true;
       try {
-        await onSave({
+        const [, , action, zoom] =
+          interactions.find(([value]) => value === thumbnailAction.value) ?? interactions[0];
+        const next = {
           ...settings,
           ...Object.fromEntries(toggles.map(([key, input]) => [key, input.checked])),
           thumbnailMode: thumbnails.value,
-          thumbnailAction: thumbnailAction.value,
+          thumbnailAction: action,
+          thumbnailZoom: zoom,
           minimumSeeders: seeders.valueAsNumber,
           infiniteScrolling: pagination.value !== 'off',
           manualPagination: pagination.value === 'manual',
-        });
+          sortField: sortField.value,
+          sortDirection: sortDirection.value,
+        };
+        await onSave(next);
+        if (
+          next.sortField !== settings.sortField ||
+          next.sortDirection !== settings.sortDirection
+        ) {
+          sessionStorage.removeItem(MANUAL_SORT_KEY);
+          const decision = defaultSortDecision({ preferences: next, force: true });
+          if (decision.action === 'redirect') {
+            navigate(decision.url.href);
+            return;
+          }
+        }
+        keepPacksForSettingsReload();
         reload();
       } catch {
         save.disabled = false;
@@ -1313,59 +1850,84 @@
     });
     document.head.append(style);
     document.body.append(backdrop, dialog);
-    (container.closest('table') ?? container).before(opener);
-    return { opener, dialog, open };
+    return { dialog, open };
   };
-  const seedSortLink = (root = document) => {
-    const links = [...root.querySelectorAll('a[href]')];
-    return (
-      links.find((link) => {
-        const evidence = [
-          text(link),
-          link.title,
-          link.dataset.sort,
-          link.getAttribute('aria-label'),
-        ]
-          .filter(Boolean)
-          .join(' ');
-        if (!/seed(ers?)?/i.test(evidence)) return false;
-        const target = new URL(link.getAttribute('href'), globalThis.location.href);
-        const direction = target.searchParams.get('order') ?? target.searchParams.get('direction');
-        return (
-          /^(desc|descending)$/i.test(direction ?? '') ||
-          /desc(ending)?|highest|down/i.test(evidence)
-        );
-      }) ?? null
-    );
+  const directionValue = (value) => {
+    const direction = (value ?? '').toLowerCase();
+    if (direction === 'asc' || direction === 'ascending') return 'asc';
+    if (direction === 'desc' || direction === 'descending') return 'desc';
+    return null;
   };
 
-  const seedSortDecision = ({
-    root = document,
-    url = new URL(globalThis.location.href),
-    storage = globalThis.sessionStorage,
-  } = {}) => {
-    if (storage?.getItem(MANUAL_SORT_KEY) === 'true') return { action: 'respect-manual' };
-    const link = seedSortLink(root, url);
-    if (!link) return { action: 'unavailable' };
-    const target = new URL(link.getAttribute('href'), url);
-    if (target.origin !== url.origin) return { action: 'blocked-origin' };
-    for (const [key, value] of url.searchParams) {
-      if (
-        !['page', 'sort', 'order', 'by', 'direction'].includes(key) &&
-        !target.searchParams.has(key)
-      ) {
-        target.searchParams.append(key, value);
+  const readSort = (url) => {
+    const keys = ['sort', 'order', 'by', 'direction'];
+    const directionKey = keys.find((key) => directionValue(url.searchParams.get(key)));
+    const fieldKey = keys
+      .slice(0, 3)
+      .find(
+        (key) =>
+          key !== directionKey && /^[a-z0-9_-]{1,40}$/i.test(url.searchParams.get(key) ?? ''),
+      );
+    return {
+      field: url.searchParams.get(fieldKey)?.toLowerCase(),
+      direction: directionValue(url.searchParams.get(directionKey)),
+      fieldKey,
+      directionKey,
+    };
+  };
+
+  const availableSorts = (root = document, url = new URL(location.href)) => {
+    const headers = nativeCells(resultContainer(root)?.closest('table')?.rows[0]);
+    const links = [
+      ...headers.flatMap((cell) => [...cell.querySelectorAll('a[href]')]),
+      ...root.querySelectorAll('a[data-sort][href]'),
+    ];
+    const options = new Map();
+    for (const link of links) {
+      const target = sameOriginUrl(link.getAttribute('href'), url);
+      if (!target || target.pathname !== url.pathname) continue;
+      const sort = readSort(target);
+      if (!sort.field || !sort.direction) continue;
+      const label = text(link).replace(/^[↑↓▲▼]\s*/, '') || sort.field;
+      if (!options.has(sort.field)) {
+        options.set(sort.field, {
+          ...sort,
+          target,
+          label: { 'S.': 'Seeders', 'L.': 'Leechers' }[label] ?? label,
+        });
       }
     }
+    return options;
+  };
 
-    const sortKeys = ['sort', 'order', 'by'];
-    const currentSort = sortKeys.map((key) => url.searchParams.get(key)).find(Boolean);
-    const targetSort = sortKeys.map((key) => target.searchParams.get(key)).find(Boolean);
-    if (currentSort && currentSort !== targetSort) {
+  const defaultSortDecision = ({
+    root = document,
+    url = new URL(location.href),
+    storage = globalThis.sessionStorage,
+    preferences = settings,
+    force = false,
+  } = {}) => {
+    if (preferences.sortField === 'site') return { action: 'site-default' };
+    if (!force && storage?.getItem(MANUAL_SORT_KEY) === 'true') return { action: 'respect-manual' };
+    const sort = availableSorts(root, url).get(preferences.sortField);
+    if (!sort) return { action: 'unavailable' };
+    const current = readSort(url);
+    if (current.field === sort.field && current.direction === preferences.sortDirection) {
+      return { action: 'already-sorted' };
+    }
+    if (!force && current.field) {
       storage?.setItem(MANUAL_SORT_KEY, 'true');
       return { action: 'respect-manual' };
     }
-    if (target.href === url.href) return { action: 'already-sorted' };
+    const target = new URL(url);
+    if (current.fieldKey) target.searchParams.delete(current.fieldKey);
+    if (current.directionKey) target.searchParams.delete(current.directionKey);
+    target.searchParams.set(sort.fieldKey, sort.target.searchParams.get(sort.fieldKey));
+    const nativeDirection = sort.target.searchParams.get(sort.directionKey);
+    let direction = preferences.sortDirection;
+    if (nativeDirection.length > 4) direction = direction === 'asc' ? 'ascending' : 'descending';
+    if (nativeDirection === nativeDirection.toUpperCase()) direction = direction.toUpperCase();
+    target.searchParams.set(sort.directionKey, direction);
     return { action: 'redirect', url: target };
   };
 
@@ -1374,26 +1936,31 @@
     logger.debug('Initialising.', settings);
     filterRows();
     if (settings.thumbnailMode !== 'off') indexPagePosters();
+    addPackFilter();
     enhanceRows();
     const preferences = addResultPreferences();
-    await registerMenus(preferences?.open).catch((error) =>
+    await registerSettingsMenu(preferences.open).catch((error) =>
       logger.warn('Could not register settings menus.', error),
     );
     observeInsertedRows();
 
-    if (settings.automaticSeedSorting) {
-      const decision = seedSortDecision();
-      logger.debug('Seed sorting decision.', decision.action);
-      if (decision.action === 'redirect') {
-        globalThis.location.assign(decision.url.href);
-        return;
-      }
+    const decision = defaultSortDecision();
+    logger.debug('Default sorting decision.', decision.action);
+    if (
+      decision.action === 'redirect' &&
+      sessionStorage.getItem(SORT_ATTEMPT_KEY) !== location.href
+    ) {
+      sessionStorage.setItem(SORT_ATTEMPT_KEY, location.href);
+      globalThis.location.assign(decision.url.href);
+      return;
     }
+    if (decision.action !== 'redirect') sessionStorage.removeItem(SORT_ATTEMPT_KEY);
     if (settings.infiniteScrolling) enableInfiniteScrolling();
   };
 
   const testApi = {
     DEFAULT_SETTINGS,
+    addPackFilter,
     addResultPreferences,
     appendUniqueRows,
     categoryEvidence,
@@ -1409,12 +1976,14 @@
     isAdultRow,
     loadSettings,
     normaliseSettings,
-    registerMenus,
+    packKind,
+    registerSettingsMenu,
     resetSettings,
     resolveApi,
     sanitiseRow,
     saveSettings,
-    seedSortDecision,
+    availableSorts,
+    defaultSortDecision,
     torrentKey,
   };
 

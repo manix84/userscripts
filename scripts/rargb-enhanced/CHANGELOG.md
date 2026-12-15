@@ -6,6 +6,19 @@ All notable changes to RARGB Enhanced are documented here. Versions follow [Sema
 
 - Added HTTPS match rules for 36 listed mirrors and enforced same-origin mode for pagination fetches.
 
+## 📋 [0.4.0] - 2026-12-15
+
+- Retry failed continuous pagination with increasing delays and a five-minute cutoff. The retry control switches from cancel to manual retry when automatic attempts stop.
+- Hide the duplicate bottom pager while infinite scrolling is active and use the top page numbers to jump within the results.
+- Move settings into a single userscript-manager menu command and place reset in the dialog.
+- Replace the automatic seeder checkbox with a default sort field and direction drawn from native sortable headers.
+- Highlight likely TV and movie packs and add a page-scoped **Packs only** checkbox.
+- Fill the pack view from subsequent pages in bounded batches when continuous pagination is enabled.
+- Give pack rows a green tint while preserving the saturation and lightness of the native row shading.
+- Expand the full-size preview over its thumbnail without blurring the page, shifting the image inward at viewport edges.
+- Combine thumbnail zoom and detail navigation into one interaction setting, independent of when thumbnails load.
+- Let hover zoom load an unopened thumbnail without a preliminary click, while keeping its detail link available.
+
 ## 📋 [0.3.0] - 2026-12-15
 
 - Move settings into a grouped dialog with a blurred backdrop.

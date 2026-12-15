@@ -8,6 +8,299 @@ const fixture = (name) => readFileSync(join(testDirectory, 'fixtures', name), 'u
 
 const api = globalThis.__RARGB_ENHANCED_TEST_API__;
 
+it('retries a failed page on the requested schedule and stops after five minutes', async () => {
+  document.body.innerHTML = numberedResults(1);
+  vi.useFakeTimers();
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const fetchPage = vi.fn().mockRejectedValue(new Error('offline'));
+  try {
+    const { status } = api.enableInfiniteScrolling(
+      document,
+      { manualPagination: true },
+      { fetchPage, wait: async () => {} },
+    );
+    document.querySelector('#rargb-enhanced-scroll-status button').click();
+    await vi.advanceTimersByTimeAsync(0);
+    const startedAt = Date.now();
+    for (const delay of [1, 2, 3, 4, 5, 10, 15, 20, 25]) {
+      expect(status.textContent).toContain(`Retrying in ${delay}s`);
+      const attempts = fetchPage.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(delay * 1000 - 1);
+      expect(fetchPage).toHaveBeenCalledTimes(attempts);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchPage).toHaveBeenCalledTimes(attempts + 1);
+    }
+    await vi.advanceTimersByTimeAsync(300_000 - (Date.now() - startedAt));
+    expect(status.textContent).toContain('Automatic retries stopped after 5 minutes.');
+    expect(document.querySelector('#rargb-enhanced-scroll-status button').textContent).toBe(
+      'Retry',
+    );
+    const attempts = fetchPage.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(fetchPage).toHaveBeenCalledTimes(attempts);
+  } finally {
+    log.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('cancels scheduled retries while keeping manual Retry available', async () => {
+  document.body.innerHTML = numberedResults(1);
+  vi.useFakeTimers();
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const fetchPage = vi.fn().mockRejectedValue(new Error('offline'));
+  try {
+    api.enableInfiniteScrolling(
+      document,
+      { manualPagination: true },
+      { fetchPage, wait: async () => {} },
+    );
+    const retry = document.querySelector('#rargb-enhanced-scroll-status button');
+    retry.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(retry.textContent).toBe('Cancel auto-retry');
+    expect(
+      document.querySelectorAll('#rargb-enhanced-scroll-status button:not([hidden])'),
+    ).toHaveLength(1);
+    retry.click();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+    expect(retry.textContent).toBe('Retry');
+    retry.click();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fetchPage).toHaveBeenCalledTimes(2);
+    expect(retry.textContent).toBe('Retry');
+  } finally {
+    log.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('restores the manual retry control after a page is cached', async () => {
+  document.body.innerHTML = numberedResults(1);
+  vi.useFakeTimers();
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const fetchPage = vi.fn().mockRejectedValue(new Error('offline'));
+  try {
+    api.enableInfiniteScrolling(
+      document,
+      { manualPagination: true },
+      { fetchPage, wait: async () => {} },
+    );
+    const button = document.querySelector('#rargb-enhanced-scroll-status button');
+    button.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(button.textContent).toBe('Cancel auto-retry');
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+    expect(button.textContent).toBe('Retry');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+  } finally {
+    log.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('lets Retry run immediately after cancelling the countdown', async () => {
+  document.body.innerHTML = numberedResults(1);
+  vi.useFakeTimers();
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const fetchPage = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue({ ok: true, text: async () => numberedResults(2) });
+  try {
+    const { status } = api.enableInfiniteScrolling(
+      document,
+      { manualPagination: true },
+      { fetchPage, wait: async () => {} },
+    );
+    const button = document.querySelector('#rargb-enhanced-scroll-status button');
+    button.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(status.textContent).toContain('Retrying in 1s');
+    button.click();
+    expect(button.textContent).toBe('Retry');
+    button.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(status.textContent).toBe('All results loaded');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fetchPage).toHaveBeenCalledTimes(2);
+  } finally {
+    log.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('shifts pack backgrounds to green without changing the original lightness or saturation', () => {
+  document.body.innerHTML = numberedResults(1).replace('>Result</a>', '>Example Trilogy</a>');
+  const [row] = api.findResultRows();
+  row.cells[1].style.backgroundColor = 'rgb(220, 236, 248)';
+  api.enhanceRows(document, { highlightPacks: true, thumbnailMode: 'off' });
+  expect(row.style.getPropertyValue('--rargb-pack-background')).toBe('rgb(220, 248, 227)');
+  expect(row.hasAttribute('data-rargb-pack-highlight')).toBe(true);
+  api.enhanceRows(document, { highlightPacks: false, thumbnailMode: 'off' });
+  expect(row.hasAttribute('data-rargb-pack-highlight')).toBe(false);
+  expect(row.cells[1].style.backgroundColor).toBe('rgb(220, 236, 248)');
+});
+
+it.each(['modal', 'detail'])('supports hover zoom with the %s action', async (thumbnailAction) => {
+  document.body.innerHTML = numberedResults(1).replace('/torrent/1', '/torrent/example-42.html');
+  api.enhanceRows(document, {
+    thumbnailMode: 'click',
+    thumbnailAction,
+    thumbnailZoom: thumbnailAction === 'detail' ? 'click' : 'hover',
+  });
+  const slot = document.querySelector('[data-rargb-preview]');
+  const target = thumbnailAction === 'detail' ? slot.querySelector('a') : slot;
+  expect(slot.querySelector('img')).toBeNull();
+  target.dispatchEvent(new Event('pointerenter'));
+  await vi.waitFor(() => expect(document.querySelector('.rargb-poster-viewer')).not.toBeNull());
+  expect(slot.firstElementChild.tagName).toBe(thumbnailAction === 'detail' ? 'A' : 'IMG');
+  if (thumbnailAction === 'detail')
+    expect(slot.firstElementChild.pathname).toBe('/torrent/example-42.html');
+  const viewer = document.querySelector('.rargb-poster-viewer');
+  expect(viewer.style.pointerEvents).toBe('none');
+  expect(viewer.querySelector('button')).toBeNull();
+  target.dispatchEvent(new Event('pointerleave'));
+  expect(viewer.isConnected).toBe(false);
+});
+
+it('keeps the same detail link under the pointer during a deferred hover lookup', async () => {
+  document.body.innerHTML = numberedResults(1)
+    .replace('/torrent/1', '/torrent/deferred-hover-42.html')
+    .replace(' data-thumbnail="/preview.png"', '');
+  const fetchPage = vi.fn(async () => ({
+    ok: true,
+    text: async () => '<img src="/static/movie/Deferred-42.jpg">',
+  }));
+  vi.stubGlobal('fetch', fetchPage);
+  try {
+    api.enhanceRows(document, {
+      thumbnailMode: 'click',
+      thumbnailAction: 'detail',
+      thumbnailZoom: 'hover',
+    });
+    const slot = document.querySelector('[data-rargb-preview]');
+    const link = slot.querySelector('a');
+    expect(link.pathname).toBe('/torrent/deferred-hover-42.html');
+    expect(fetchPage).not.toHaveBeenCalled();
+    link.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    await vi.waitFor(() => expect(document.querySelector('.rargb-poster-viewer')).not.toBeNull());
+    expect(slot.querySelector('a')).toBe(link);
+    expect(link.querySelector('img').style.pointerEvents).toBe('none');
+    const navigate = vi.fn((event) => event.preventDefault());
+    link.addEventListener('click', navigate);
+    link.click();
+    expect(navigate).toHaveBeenCalledOnce();
+    link.dispatchEvent(new Event('pointerleave'));
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('opens hover-only zoom from mouse events on an already loaded image', async () => {
+  document.body.innerHTML = numberedResults(1);
+  api.enhanceRows(document, {
+    thumbnailMode: 'always',
+    thumbnailAction: 'none',
+    thumbnailZoom: 'hover',
+  });
+  const thumbnail = document.querySelector('[data-rargb-preview] img');
+  thumbnail.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  await vi.waitFor(() => expect(document.querySelector('.rargb-poster-viewer')).not.toBeNull());
+  const viewer = document.querySelector('.rargb-poster-viewer');
+  expect(viewer.tagName).toBe('DIV');
+  expect(viewer.querySelector('img').style.pointerEvents).toBe('none');
+  thumbnail.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+  expect(viewer.isConnected).toBe(false);
+});
+
+it('keeps the detail link active without hovering when zoom is off', () => {
+  document.body.innerHTML = numberedResults(1).replace('/torrent/1', '/torrent/example-42.html');
+  api.enhanceRows(document, {
+    thumbnailMode: 'always',
+    thumbnailAction: 'detail',
+    thumbnailZoom: 'off',
+  });
+  const link = document.querySelector('[data-rargb-preview] a');
+  link.parentElement.dispatchEvent(new Event('pointerenter'));
+  link.focus();
+  expect(link.pathname).toBe('/torrent/example-42.html');
+  expect(document.querySelector('.rargb-poster-viewer')).toBeNull();
+});
+
+it('centres the enlarged poster on its thumbnail and shifts it inside the viewport at the edge', () => {
+  document.body.innerHTML = numberedResults(1);
+  api.enhanceRows(document, { thumbnailMode: 'always', thumbnailAction: 'modal' });
+  const thumbnail = document.querySelector('[data-rargb-preview] img');
+  const bounds = vi
+    .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    .mockImplementation(function () {
+      if (this === thumbnail) return new DOMRect(window.innerWidth - 45, 250, 40, 60);
+      if (this.matches('.rargb-poster-viewer')) return new DOMRect(0, 0, 240, 360);
+      return new DOMRect();
+    });
+  try {
+    thumbnail.closest('button').click();
+    const viewer = document.querySelector('.rargb-poster-viewer');
+    expect(viewer.style.position).toBe('absolute');
+    expect(viewer.style.left).toBe(`${window.innerWidth - 252}px`);
+    expect(viewer.style.top).toBe('100px');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(viewer.isConnected).toBe(false);
+  } finally {
+    bounds.mockRestore();
+  }
+});
+
+it.each([
+  ['TV/HD', 'Example.S01.1080p', 'tv'],
+  ['TV/HD', 'Example.S01-S04.Complete', 'tv'],
+  ['TV/HD', 'Example.S01E01E02.1080p', null],
+  ['TV/HD', 'Example Season 1 Episode 2', null],
+  ['Movies/HD', 'Example Trilogy 1080p', 'movie'],
+  ['Movies/HD', 'The Collection (2012) 1080p', null],
+  ['Music/Lossless', 'Example Collection', null],
+])('classifies %s / %s as %s', (category, title, expected) => {
+  document.body.innerHTML = numberedResults(1)
+    .replace('>Result</a>', `>${title}</a>`)
+    .replace('<td>Movies</td>', `<td>${category}</td>`);
+  expect(api.packKind(api.findResultRows()[0])).toBe(expected);
+});
+
+it('filters appended results without clearing the minimum seeder filter', () => {
+  document.body.innerHTML =
+    '<form id="searchTorrent"><input name="search" value="Example"></form>' +
+    numberedResults(1, 1).replace('>Result</a>', '>Example Trilogy</a>');
+  const filter = api.addPackFilter();
+  try {
+    filter.checked = true;
+    filter.dispatchEvent(new Event('change'));
+    const preferences = { ...api.DEFAULT_SETTINGS, minimumSeeders: 2, thumbnailMode: 'off' };
+    api.enhanceRows(document, preferences);
+    const [original] = api.findResultRows();
+    expect(original.hidden).toBe(true);
+    const source = new DOMParser().parseFromString(
+      numberedResults(2)
+        .replace('>Result</a>', '>Example S01</a>')
+        .replace('<td>Movies</td>', '<td>TV/HD</td>'),
+      'text/html',
+    );
+    api.appendUniqueRows(source, original.parentElement, new Set(), preferences);
+    const [, appended] = api.findResultRows();
+    expect(appended.hidden).toBe(false);
+    expect(appended.querySelector('[data-rargb-pack-badge]').textContent).toBe('TV pack');
+    document.querySelector('#searchTorrent').dispatchEvent(new Event('submit'));
+    expect(filter.checked).toBe(false);
+    expect(original.hidden).toBe(true);
+    expect(document.querySelector('[name="search"]').value).toBe('Example');
+  } finally {
+    filter.checked = false;
+    filter.dispatchEvent(new Event('change'));
+  }
+});
+
 it('uses a bare non-button element for unresolved download icons', () => {
   document.body.innerHTML = numberedResults(1);
   api.enhanceRows(document, { thumbnailMode: 'off', downloadMagnet: true });
@@ -108,7 +401,12 @@ it('can open settings directly from the userscript manager command', async () =>
   const registerMenuCommand = vi.fn();
   vi.stubGlobal('GM', { registerMenuCommand });
   try {
-    await api.registerMenus(open);
+    await api.registerSettingsMenu(open);
+    expect(registerMenuCommand).toHaveBeenCalledExactlyOnceWith(
+      'Open RARGB Enhanced settings',
+      open,
+    );
+    expect(document.querySelector('.rargb-settings-open')).toBeNull();
     const [, onOpen] = registerMenuCommand.mock.calls.find(
       ([label]) => label === 'Open RARGB Enhanced settings',
     );
@@ -122,11 +420,13 @@ it('can open settings directly from the userscript manager command', async () =>
 
 it('opens a visible settings fallback if the native dialog throws, then restores focus', () => {
   document.body.innerHTML = numberedResults(1);
-  const { opener, dialog } = api.addResultPreferences();
+  const focusTarget = document.body.appendChild(document.createElement('button'));
+  focusTarget.focus();
+  const { open, dialog } = api.addResultPreferences();
   dialog.showModal = vi.fn(() => {
     throw new DOMException('Dialog unavailable', 'InvalidStateError');
   });
-  opener.click();
+  open();
   expect(dialog.open).toBe(true);
   expect(dialog.classList.contains('rargb-settings-fallback')).toBe(true);
   expect(document.querySelector('.rargb-settings-backdrop').hidden).toBe(false);
@@ -134,7 +434,7 @@ it('opens a visible settings fallback if the native dialog throws, then restores
   dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
   expect(dialog.open).toBe(false);
   expect(document.querySelector('.rargb-settings-backdrop').hidden).toBe(true);
-  expect(document.activeElement).toBe(opener);
+  expect(document.activeElement).toBe(focusTarget);
 });
 
 it('keeps a static thumbnail from fetched hover markup without retaining its handler', () => {
@@ -160,8 +460,8 @@ it('groups settings in a dialog and saves the selected pagination and thumbnail 
   document.body.innerHTML = numberedResults(1);
   const onSave = vi.fn();
   const reload = vi.fn();
-  const { opener, dialog } = api.addResultPreferences({ onSave, reload });
-  opener.click();
+  const { open, dialog } = api.addResultPreferences({ onSave, reload });
+  open();
   expect(dialog.open).toBe(true);
   expect([...dialog.querySelectorAll('legend')].map((legend) => legend.textContent)).toEqual([
     'Previews',
@@ -171,6 +471,13 @@ it('groups settings in a dialog and saves the selected pagination and thumbnail 
     'Diagnostics',
   ]);
   const [thumbnails, thumbnailAction, pagination] = dialog.querySelectorAll('select');
+  expect([...thumbnailAction.options].map((option) => option.value)).toEqual([
+    'click',
+    'hover',
+    'detail',
+    'hover-detail',
+    'none',
+  ]);
   thumbnails.value = 'always';
   thumbnailAction.value = 'detail';
   pagination.value = 'manual';
@@ -180,10 +487,34 @@ it('groups settings in a dialog and saves the selected pagination and thumbnail 
     expect.objectContaining({
       thumbnailMode: 'always',
       thumbnailAction: 'detail',
+      thumbnailZoom: 'off',
       infiniteScrolling: true,
       manualPagination: true,
     }),
   );
+});
+
+it('resets preferences from the dialog without a separate menu command', async () => {
+  document.body.innerHTML = numberedResults(1);
+  const checkbox = api.addPackFilter();
+  checkbox.checked = true;
+  checkbox.dispatchEvent(new Event('change'));
+  const onReset = vi.fn();
+  const reload = vi.fn();
+  const { open, dialog } = api.addResultPreferences({ onReset, reload });
+  open();
+  [...dialog.querySelectorAll('button')]
+    .find((button) => button.textContent === 'Reset to defaults')
+    .click();
+  await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
+  expect(onReset).toHaveBeenCalledOnce();
+  expect(history.state.rargbEnhancedPacksOnReload).toBe(location.href);
+  checkbox.parentElement.remove();
+  const restored = api.addPackFilter();
+  expect(restored.checked).toBe(true);
+  expect(history.state.rargbEnhancedPacksOnReload).toBeUndefined();
+  restored.parentElement.remove();
+  expect(api.addPackFilter().checked).toBe(false);
 });
 
 it('uses previously advertised page links when a fetched pager omits its current marker', async () => {
@@ -268,6 +599,114 @@ it('loads the next numbered page manually and keeps the native pager', async () 
   expect(document.querySelector('[role="status"]').textContent).toBe('All results loaded');
 });
 
+it('hides the bottom pager and uses the top pager to load and jump between numbered blocks', async () => {
+  history.replaceState({}, '', '/torrents');
+  const firstPager =
+    '<div id="pager_links">Pages: <b>1</b> <a href="/torrents/2/">2</a> <a href="/torrents/3/">3</a></div>';
+  const table = numberedResults(1).replace(/<div>Pages:[\s\S]*?<\/div>/, '');
+  document.body.innerHTML = firstPager + table + firstPager;
+  const fetchPage = vi.fn(async (href) => {
+    const page = Number(new URL(href).pathname.split('/')[2]);
+    return {
+      ok: true,
+      text: async () => numberedResults(page).replace(/<div>Pages:[\s\S]*?<\/div>/, ''),
+    };
+  });
+  const original = HTMLElement.prototype.scrollIntoView;
+  const scroll = vi.fn();
+  HTMLElement.prototype.scrollIntoView = scroll;
+  try {
+    const filter = api.addPackFilter();
+    filter.checked = true;
+    filter.dispatchEvent(new Event('change'));
+    api.enableInfiniteScrolling(
+      document,
+      { manualPagination: true },
+      { fetchPage, wait: async () => {} },
+    );
+    const [top, bottom] = document.querySelectorAll('[id="pager_links"]');
+    expect(top.style.display).not.toBe('none');
+    expect(bottom.style.display).toBe('none');
+    top.querySelector('a[href="/torrents/3/"]').click();
+    await vi.waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+    expect(filter.checked).toBe(false);
+    expect(fetchPage.mock.calls.map(([href]) => new URL(href).pathname)).toEqual([
+      '/torrents/2/',
+      '/torrents/3/',
+    ]);
+    expect(scroll.mock.contexts[0].querySelector('a[href="/torrent/3"]')).not.toBeNull();
+    top.querySelector('a[href="/torrents/2/"]').click();
+    expect(fetchPage).toHaveBeenCalledTimes(2);
+    expect(scroll.mock.contexts[1].querySelector('a[href="/torrent/2"]')).not.toBeNull();
+    expect(top.querySelector('[aria-current="page"]').textContent).toBe('2');
+    [...top.querySelectorAll('a')].find((link) => link.textContent === '1').click();
+    expect(scroll.mock.contexts[2].querySelector('a[href="/torrent/1"]')).not.toBeNull();
+  } finally {
+    if (original) HTMLElement.prototype.scrollIntoView = original;
+    else delete HTMLElement.prototype.scrollIntoView;
+  }
+});
+
+it.each([3, 9])(
+  'checks subsequent pages for packs and stops at the target or batch limit (pack on %s)',
+  async (packPage) => {
+    history.replaceState({}, '', '/torrents');
+    const pageHtml = (page) =>
+      numberedResults(page)
+        .replace(
+          /<div>Pages:[\s\S]*?<\/div>/,
+          `<div>Pages: <b>${page}</b> <a href="/torrents/${page + 1}/">${page + 1}</a></div>`,
+        )
+        .replace('>Result</a>', page === packPage ? '>Example Trilogy</a>' : '>Single movie</a>');
+    document.body.innerHTML = pageHtml(1);
+    const filter = api.addPackFilter();
+    const fetchPage = vi.fn(async (href) => ({
+      ok: true,
+      text: async () => pageHtml(Number(new URL(href).pathname.split('/')[2])),
+    }));
+    const { status } = api.enableInfiniteScrolling(
+      document,
+      { manualPagination: true },
+      { fetchPage, wait: async () => {} },
+    );
+    expect(fetchPage).not.toHaveBeenCalled();
+    filter.checked = true;
+    filter.dispatchEvent(new Event('change'));
+    try {
+      await vi.waitFor(() =>
+        expect(status.textContent).toContain(packPage === 3 ? '1 packs shown.' : 'Find more packs'),
+      );
+      expect(fetchPage).toHaveBeenCalledTimes(packPage === 3 ? 2 : 5);
+      expect(api.findResultRows().filter((row) => !row.hidden)).toHaveLength(
+        packPage === 3 ? 1 : 0,
+      );
+    } finally {
+      filter.checked = false;
+      filter.dispatchEvent(new Event('change'));
+    }
+  },
+);
+
+it('keeps both TV and movie packs when Packs only is checked', () => {
+  document.body.innerHTML = numberedResults(1).replace('>Result</a>', '>Example Trilogy</a>');
+  const [movie] = api.findResultRows();
+  const tv = movie.cloneNode(true);
+  tv.cells[1].querySelector('a').textContent = 'Example S01';
+  tv.cells[2].textContent = 'TV/HD';
+  const ordinary = tv.cloneNode(true);
+  ordinary.cells[1].querySelector('a').textContent = 'Example S01E04';
+  movie.parentElement.append(tv, ordinary);
+  const checkbox = api.addPackFilter();
+  expect(checkbox.type).toBe('checkbox');
+  expect(checkbox.checked).toBe(false);
+  checkbox.checked = true;
+  checkbox.dispatchEvent(new Event('change'));
+  expect([movie.hidden, tv.hidden, ordinary.hidden]).toEqual([false, false, true]);
+  checkbox.checked = false;
+  checkbox.dispatchEvent(new Event('change'));
+  expect(ordinary.hidden).toBe(false);
+});
+
 it('adds a native-style Thumb column without shifting the existing column lookups', () => {
   document.body.innerHTML = numberedResults(1).replace(
     '<th>Cat.</th>',
@@ -345,12 +784,15 @@ describe('settings', () => {
       hideAdultContent: true,
       respectExplicitAdultFilters: true,
       infiniteScrolling: true,
-      automaticSeedSorting: true,
+      sortField: 'seeders',
+      sortDirection: 'desc',
       debugLogging: false,
       thumbnailMode: 'click',
       thumbnailAction: 'modal',
+      thumbnailZoom: 'click',
       downloadMagnet: false,
       downloadTorrent: false,
+      highlightPacks: true,
       minimumSeeders: 0,
       manualPagination: false,
     });
@@ -526,7 +968,7 @@ describe('automatic seed sorting', () => {
   });
 
   it('uses the native descending seed link and preserves search parameters', () => {
-    const decision = api.seedSortDecision();
+    const decision = api.defaultSortDecision();
     expect(decision.action).toBe('redirect');
     expect(decision.url.searchParams.get('q')).toBe('example');
     expect(decision.url.searchParams.get('category')).toBe('movies');
@@ -536,14 +978,53 @@ describe('automatic seed sorting', () => {
 
   it('does not redirect when already sorted', () => {
     history.replaceState({}, '', '/search?q=example&category=movies&sort=seeders&order=desc');
-    expect(api.seedSortDecision().action).toBe('already-sorted');
+    expect(api.defaultSortDecision().action).toBe('already-sorted');
   });
 
   it('respects and remembers a manual sort override', () => {
     history.replaceState({}, '', '/search?q=example&category=movies&sort=date&order=desc');
-    expect(api.seedSortDecision().action).toBe('respect-manual');
+    expect(api.defaultSortDecision().action).toBe('respect-manual');
     expect(sessionStorage.getItem('rargb-enhanced:manual-sort')).toBe('true');
     history.replaceState({}, '', '/search?q=example&category=movies');
-    expect(api.seedSortDecision().action).toBe('respect-manual');
+    expect(api.defaultSortDecision().action).toBe('respect-manual');
+  });
+});
+
+it('discovers sortable native headers and applies the selected direction without losing filters', async () => {
+  history.replaceState({}, '', '/torrents?category=tv&category=movies&order=seeders&by=DESC');
+  document.body.innerHTML = numberedResults(1)
+    .replace('<th>Added</th>', '<td><a href="?order=data&by=DESC">Added</a></td>')
+    .replace('<th>Size</th>', '<td><a href="?order=size&by=DESC">Size</a></td>')
+    .replace('<th>S.</th>', '<td><a href="?order=seeders&by=ASC">S.</a></td>')
+    .replace('<th>L.</th>', '<td><a href="?order=leechers&by=DESC">L.</a></td>');
+  const navigate = vi.fn();
+  const onSave = vi.fn();
+  const { dialog } = api.addResultPreferences({ onSave, navigate });
+  const [, , , sorting, direction] = dialog.querySelectorAll('select');
+  expect([...sorting.options].map((option) => option.textContent)).toEqual([
+    'Site default',
+    'Added',
+    'Size',
+    'Seeders',
+    'Leechers',
+  ]);
+  sorting.value = 'size';
+  direction.value = 'asc';
+  dialog.querySelector('button[type="submit"]').click();
+  await vi.waitFor(() => expect(navigate).toHaveBeenCalledOnce());
+  expect(onSave).toHaveBeenCalledWith(
+    expect.objectContaining({ sortField: 'size', sortDirection: 'asc' }),
+  );
+  const target = new URL(navigate.mock.calls[0][0]);
+  expect(target.searchParams.get('order')).toBe('size');
+  expect(target.searchParams.get('by')).toBe('ASC');
+  expect(target.searchParams.getAll('category')).toEqual(['tv', 'movies']);
+});
+
+it('migrates the previous automatic seeder setting', () => {
+  expect(api.normaliseSettings({ automaticSeedSorting: false }).sortField).toBe('site');
+  expect(api.normaliseSettings({ automaticSeedSorting: true })).toMatchObject({
+    sortField: 'seeders',
+    sortDirection: 'desc',
   });
 });

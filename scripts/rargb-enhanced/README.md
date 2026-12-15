@@ -1,6 +1,6 @@
 # 📜 RARGB Enhanced
 
-Version **0.3.0** — a configurable userscript that enhances RARGB browsing with category-aware adult-content filtering, infinite scrolling, server-side seed sorting and script-menu preferences.
+Version **0.4.0** — a configurable userscript that enhances RARGB browsing with category-aware adult-content filtering, infinite scrolling, server-side sorting and script-menu preferences.
 
 > [!IMPORTANT]
 > Live compatibility is currently unverified. On 15 December 2026, automated inspection of `https://rargb.to` received a Cloudflare challenge rather than the results DOM. The implementation uses conservative adapters based on representative RARBG-style markup, keeps native pagination visible, and fails safely when expected structures are absent.
@@ -10,9 +10,9 @@ Version **0.3.0** — a configurable userscript that enhances RARGB browsing wit
 - Hides rows whose category metadata explicitly identifies them as Adult, XXX or Porn; title text is not used as the primary signal.
 - Allows adult results when an adult option is explicitly selected in the page's category control.
 - Loads same-origin result pages near the bottom of the list, with request throttling, deduplication, safe HTML insertion, a loading state and retries.
-- Follows the website's native seed-sort link so sorting happens server-side and persists across appended pages.
+- Uses the website's sortable headers so the chosen default field and direction apply server-side and persist across appended pages.
 - Respects a different manual sort for the rest of the browser tab's session.
-- Provides configurable menu commands and prefixed debug logs.
+- Provides a settings dialog in the userscript manager menu and prefixed debug logs.
 
 ## 📥 Installation
 
@@ -24,23 +24,27 @@ The script runs on `rargb.to` and the 36 HTTPS mirror hosts listed in the [users
 
 ## ⚙️ Configuration
 
+With continuous pagination enabled, the top page numbers jump within the results and the duplicate bottom pager is hidden. Selecting an unloaded page loads the intervening pages in order, with an option to cancel the jump. Ctrl-click or Command-click still opens the mirror's original link in a new tab.
+
+**Thumbnails** controls when previews load. **Thumbnail interaction** offers five modes: click to zoom, hover to zoom, click to open the detail page, zoom on hover with details on click, and no action. Each mode assigns at most one action to a click.
+
+Check **Packs only** above the right side of the results table to show likely TV and movie packs. With continuous pagination enabled, the script checks up to five additional pages to fill a page's worth of matches. **Find more packs** checks another batch. The checkbox resets on a new search or page jump and stays checked through a settings reload on the same page. Pack highlighting can be disabled in settings.
+
 Under **Previews**, choose whether clicking a loaded thumbnail opens the original image in a modal, opens the result details, or does nothing. Under **Downloads**, independently enable the magnet and `.torrent` icons. The Downloads column appears when either option is on. If a link is missing from the listing, the first click looks it up on the same-origin detail page and the second opens the resolved link. Entries without a matching link show an unavailable icon.
 
 The download controls use [Material Design Icons](https://github.com/Templarian/MaterialDesign) under the [Apache 2.0 licence](./LICENSE-MDI.txt).
 
-Open **RARGB Enhanced settings** above the results. The dialog groups previews, result filters, browsing, and diagnostics. Saving reloads the page. Thumbnail previews appear in the **Thumb** column after **Cat.** If a result has no image in the listing, the script reuses a matching recommended poster or looks for a poster on the same-origin detail page. Detail lookups run on click or when a row nears the viewport in **Always show** mode. Some entries have no recognised poster. A minimum of 0 disables the seeder filter. Unknown counts stay visible.
+Choose **Open RARGB Enhanced settings** in Tampermonkey’s script menu. The dialog groups previews, result filters, browsing, and diagnostics. Saving reloads the page. Thumbnail previews appear in the **Thumb** column after **Cat.** If a result has no image in the listing, the script reuses a matching recommended poster or looks for a poster on the same-origin detail page. Detail lookups run on click or when a row nears the viewport in **Always show** mode. Some entries have no recognised poster. A minimum of 0 disables the seeder filter. Unknown counts stay visible.
 
-Open the userscript manager's commands menu on RARGB. Each toggle displays its current state.
+| Setting                        | Default             | Behaviour                                                                                    |
+| ------------------------------ | ------------------- | -------------------------------------------------------------------------------------------- |
+| Hide adult content             | Enabled             | Removes results identified by category metadata as adult.                                    |
+| Respect explicit adult filters | Enabled             | Leaves adult results visible when an adult category is intentionally selected.               |
+| Infinite scrolling             | Enabled             | Appends subsequent same-origin result pages near the bottom of the list.                     |
+| Default sorting and direction  | Seeders, descending | Chooses a sortable header and direction. Choose Site default to leave sorting to the mirror. |
+| Debug logging                  | Disabled            | Writes `[RARGB Enhanced]` diagnostic messages to the browser console.                        |
 
-| Setting                        | Default  | Behaviour                                                                      |
-| ------------------------------ | -------- | ------------------------------------------------------------------------------ |
-| Hide adult content             | Enabled  | Removes results identified by category metadata as adult.                      |
-| Respect explicit adult filters | Enabled  | Leaves adult results visible when an adult category is intentionally selected. |
-| Infinite scrolling             | Enabled  | Appends subsequent same-origin result pages near the bottom of the list.       |
-| Automatically sort by seeds    | Enabled  | Uses the native descending seeder-sort link when available.                    |
-| Debug logging                  | Disabled | Writes `[RARGB Enhanced]` diagnostic messages to the browser console.          |
-
-The **Reset settings to defaults** command clears stored preferences. Setting changes are saved through modern `GM.*` or legacy `GM_*` storage APIs. A reload may be required for changes affecting pagination or sorting.
+The dialog’s **Reset to defaults** button clears stored preferences. Setting changes are saved through modern `GM.*` or legacy `GM_*` storage APIs. A reload may be required for changes affecting pagination or sorting.
 
 ## 🧩 Supported managers
 
@@ -51,8 +55,7 @@ The compatibility layer supports both asynchronous `GM.*` APIs and legacy synchr
 - Current RARGB DOM selectors, category identifiers and sorting query parameters could not be verified because the site returned a Cloudflare challenge during development.
 - Adult filtering deliberately prefers false negatives over hiding legitimate results. A category without recognisable textual metadata is left visible.
 - Infinite scrolling only uses links exposed by native pagination and never requests another origin. Native pagination remains visible as a fallback.
-- Automatic sorting only acts when a native link can be recognised as a seeder sort; it does not guess URL parameters.
-- Menu labels can only be removed and re-registered when the userscript manager supplies an unregister API.
+- Default sorting uses native links with a recognised sort field and direction. Headers without a sort link are omitted.
 
 ## 🔍 Troubleshooting
 

@@ -1,0 +1,14 @@
+# Changelog
+
+All notable changes to RARGB Enhanced are documented here. Versions follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-15
+
+### Added
+
+- Configurable category-metadata adult filtering.
+- Same-origin infinite scrolling with deduplication, safe DOM insertion and retry support.
+- Native server-side seed sorting with session-scoped manual overrides.
+- Persistent script-menu preferences and optional debug logging.

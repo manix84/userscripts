@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest an improvement to a userscript or the repository
+title: '[Feature]: '
+labels: ['enhancement']
+body:
+  - type: input
+    id: script
+    attributes:
+      label: Userscript
+      description: Leave blank for a repository-wide suggestion.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or opportunity
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+    validations:
+      required: true

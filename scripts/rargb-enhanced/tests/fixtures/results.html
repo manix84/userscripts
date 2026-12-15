@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <body>
+    <select name="category">
+      <option value="movies" selected>Movies</option>
+      <option value="adult">XXX (Adult)</option>
+    </select>
+    <table class="lista2t" data-results>
+      <tbody>
+        <tr>
+          <th>Category</th>
+          <th>Name</th>
+          <th>Seeders</th>
+        </tr>
+        <tr class="lista2" data-torrent-id="101">
+          <td><a class="category" data-category-name="Movies">Movies</a></td>
+          <td><a href="/torrent/101">A legitimate film</a></td>
+          <td>120</td>
+        </tr>
+        <tr class="lista2" data-torrent-id="102">
+          <td><a class="category" data-category-name="XXX">XXX</a></td>
+          <td><a href="/torrent/102">An ambiguous title</a></td>
+          <td>99</td>
+        </tr>
+      </tbody>
+    </table>
+    <nav class="pagination">
+      <a href="/search?q=example&amp;category=movies&amp;page=2" rel="next">Next</a>
+    </nav>
+    <a
+      href="/search?q=example&amp;category=movies&amp;sort=seeders&amp;order=desc"
+      data-sort="seeders"
+    >
+      Seeders descending
+    </a>
+  </body>
+</html>

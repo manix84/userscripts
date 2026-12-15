@@ -1,0 +1,218 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import '../rargb-enhanced.user.js';
+
+const testDirectory = join(process.cwd(), 'scripts', 'rargb-enhanced', 'tests');
+const fixture = (name) => readFileSync(join(testDirectory, 'fixtures', name), 'utf8');
+
+const api = globalThis.__RARGB_ENHANCED_TEST_API__;
+
+beforeEach(() => {
+  document.documentElement.innerHTML = '<head></head><body></body>';
+  history.replaceState({}, '', '/search?q=example&category=movies');
+  sessionStorage.clear();
+});
+
+describe('settings', () => {
+  it('provides the documented defaults', () => {
+    expect(api.DEFAULT_SETTINGS).toEqual({
+      hideAdultContent: true,
+      respectExplicitAdultFilters: true,
+      infiniteScrolling: true,
+      automaticSeedSorting: true,
+      debugLogging: false,
+    });
+  });
+
+  it('loads persisted settings and fills missing values', async () => {
+    const manager = { getValue: vi.fn().mockResolvedValue({ hideAdultContent: false }) };
+    expect(await api.loadSettings(manager)).toMatchObject({
+      hideAdultContent: false,
+      infiniteScrolling: true,
+    });
+  });
+
+  it('resets manager storage and returns fresh defaults', async () => {
+    const manager = { deleteValue: vi.fn().mockResolvedValue(undefined) };
+    const value = await api.resetSettings(manager);
+    expect(manager.deleteValue).toHaveBeenCalledWith('settings');
+    expect(value).toEqual(api.DEFAULT_SETTINGS);
+    expect(value).not.toBe(api.DEFAULT_SETTINGS);
+  });
+
+  it('supports modern asynchronous userscript APIs', async () => {
+    const scope = { GM: { getValue: vi.fn().mockResolvedValue('modern') } };
+    expect(await api.resolveApi(scope).getValue('key', 'fallback')).toBe('modern');
+  });
+
+  it('supports legacy synchronous userscript APIs', async () => {
+    const scope = { GM_getValue: vi.fn().mockReturnValue('legacy') };
+    expect(await api.resolveApi(scope).getValue('key', 'fallback')).toBe('legacy');
+  });
+});
+
+describe('adult filtering', () => {
+  it('uses category metadata and leaves non-adult results visible', () => {
+    document.documentElement.innerHTML = fixture('results.html');
+    expect(api.filterRows(document, api.DEFAULT_SETTINGS, new URL(location.href))).toBe(1);
+    expect(document.querySelector('[data-torrent-id="101"]')).not.toBeNull();
+    expect(document.querySelector('[data-torrent-id="102"]')).toBeNull();
+  });
+
+  it('does not infer adult content from a legitimate title', () => {
+    document.body.innerHTML = `
+      <div data-results><article data-torrent-id="1">
+        <span data-category-name="Movies">Movies</span><a href="/torrent/1">Adult Life Skills</a>
+      </article></div>`;
+    expect(api.filterRows()).toBe(0);
+  });
+
+  it('respects an explicitly selected adult category', () => {
+    document.documentElement.innerHTML = fixture('results.html').replace(
+      '<option value="adult">XXX (Adult)</option>',
+      '<option value="adult" selected>XXX (Adult)</option>',
+    );
+    const url = new URL('/search?category=adult', location.origin);
+    expect(api.hasExplicitAdultFilter(url, document)).toBe(true);
+    expect(api.filterRows(document, api.DEFAULT_SETTINGS, url)).toBe(0);
+  });
+
+  it('filters rows inserted after initial processing', () => {
+    document.body.innerHTML = '<div data-results></div>';
+    const container = document.querySelector('[data-results]');
+    container.innerHTML = `<article data-torrent-id="2">
+      <span data-category="Adult">Adult</span><a href="/torrent/2">Title</a>
+    </article>`;
+    expect(api.filterRows(container)).toBe(1);
+    expect(container.children).toHaveLength(0);
+  });
+
+  it('tolerates missing and unexpected DOM structures', () => {
+    document.body.innerHTML = '<main><p>No results here</p></main>';
+    expect(() => api.filterRows()).not.toThrow();
+    expect(api.filterRows()).toBe(0);
+  });
+});
+
+describe('pagination', () => {
+  beforeEach(() => {
+    document.documentElement.innerHTML = fixture('results.html');
+  });
+
+  it('detects a same-origin next page while preserving query parameters', () => {
+    const next = api.findNextPageUrl(document, new URL(location.href));
+    expect(next.pathname).toBe('/search');
+    expect(next.searchParams.get('q')).toBe('example');
+    expect(next.searchParams.get('category')).toBe('movies');
+    expect(next.searchParams.get('page')).toBe('2');
+  });
+
+  it('rejects cross-origin pagination', () => {
+    document.querySelector('[rel="next"]').href = 'https://attacker.invalid/page/2';
+    expect(api.findNextPageUrl(document, new URL(location.href))).toBeNull();
+  });
+
+  it('prevents concurrent duplicate requests', async () => {
+    let resolveRequest;
+    const response = new Promise((resolve) => {
+      resolveRequest = resolve;
+    });
+    const fetchPage = vi.fn(() => response);
+    const controller = api.createPaginationController({
+      root: document,
+      fetchPage,
+      wait: async () => {},
+    });
+    const first = controller.loadNext();
+    const second = controller.loadNext();
+    resolveRequest({ ok: true, text: async () => fixture('next-page.html') });
+    expect(await first).toEqual(await second);
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes duplicate results and unsafe fetched content', () => {
+    const source = new DOMParser().parseFromString(
+      fixture('next-page.html')
+        .replaceAll('102', '101')
+        .replace('</a>', '<script>alert(1)</script></a>'),
+      'text/html',
+    );
+    const destination = document.querySelector('[data-results] tbody');
+    const seen = new Set(api.findResultRows(document).map(api.torrentKey));
+    expect(api.appendUniqueRows(source, destination, seen)).toBe(1);
+    expect(destination.querySelectorAll('[data-torrent-id="101"]')).toHaveLength(1);
+    expect(destination.querySelector('script')).toBeNull();
+    expect(destination.querySelector('[onclick]')).toBeNull();
+  });
+
+  it('continues after an entirely filtered page when another page exists', async () => {
+    const adultOnly = fixture('next-page.html').replace(
+      'data-category-name="TV">TV',
+      'data-category-name="XXX">XXX',
+    );
+    const controller = api.createPaginationController({
+      root: document,
+      fetchPage: async () => ({ ok: true, text: async () => adultOnly }),
+      wait: async () => {},
+    });
+    const result = await controller.loadNext();
+    expect(result.appended).toBe(1);
+    expect(controller.ended).toBe(false);
+    expect(document.querySelector('[data-torrent-id="103"]')).toBeNull();
+  });
+
+  it('detects the final page', async () => {
+    const finalPage = fixture('next-page.html').replace(/<nav[\s\S]*?<\/nav>/, '');
+    const controller = api.createPaginationController({
+      root: document,
+      fetchPage: async () => ({ ok: true, text: async () => finalPage }),
+      wait: async () => {},
+    });
+    expect((await controller.loadNext()).status).toBe('end');
+    expect(controller.ended).toBe(true);
+  });
+
+  it('allows retries after network failures', async () => {
+    const fetchPage = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ ok: true, text: async () => fixture('next-page.html') });
+    const controller = api.createPaginationController({
+      root: document,
+      fetchPage,
+      wait: async () => {},
+    });
+    await expect(controller.loadNext()).rejects.toThrow('offline');
+    await expect(controller.loadNext()).resolves.toMatchObject({ appended: 1 });
+    expect(fetchPage).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('automatic seed sorting', () => {
+  beforeEach(() => {
+    document.documentElement.innerHTML = fixture('results.html');
+  });
+
+  it('uses the native descending seed link and preserves search parameters', () => {
+    const decision = api.seedSortDecision();
+    expect(decision.action).toBe('redirect');
+    expect(decision.url.searchParams.get('q')).toBe('example');
+    expect(decision.url.searchParams.get('category')).toBe('movies');
+    expect(decision.url.searchParams.get('sort')).toBe('seeders');
+    expect(decision.url.searchParams.get('order')).toBe('desc');
+  });
+
+  it('does not redirect when already sorted', () => {
+    history.replaceState({}, '', '/search?q=example&category=movies&sort=seeders&order=desc');
+    expect(api.seedSortDecision().action).toBe('already-sorted');
+  });
+
+  it('respects and remembers a manual sort override', () => {
+    history.replaceState({}, '', '/search?q=example&category=movies&sort=date&order=desc');
+    expect(api.seedSortDecision().action).toBe('respect-manual');
+    expect(sessionStorage.getItem('rargb-enhanced:manual-sort')).toBe('true');
+    history.replaceState({}, '', '/search?q=example&category=movies');
+    expect(api.seedSortDecision().action).toBe('respect-manual');
+  });
+});

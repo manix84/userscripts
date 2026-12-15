@@ -1,6 +1,6 @@
 # 🧲 YTS Magnet Buttons
 
-Version **1.2.3** converts supported torrent download links on YTS movie pages into magnet links while retaining the original quality labels and styling.
+Version **1.2.4** converts supported torrent download links on YTS movie pages into magnet links while retaining the original quality labels and styling.
 
 ## 📥 Installation
 

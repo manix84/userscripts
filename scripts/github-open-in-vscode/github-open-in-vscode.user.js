@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            GitHub – Open in Visual Studio Code
 // @namespace       https://github.com/manix84/userscripts
-// @version         2.2.2
+// @version         2.2.3
 // @description     Adds a Visual Studio Code option to GitHub's Code menu.
 // @author          manix84
 // @copyright       2026+, Rob Taylor (https://github.com/manix84)
@@ -39,13 +39,16 @@
   const getRepositoryUrl = () => {
     const cloneInput = document.querySelector('#clone-with-https');
 
-    if (cloneInput instanceof HTMLInputElement && cloneInput.value) {
+    if (
+      cloneInput instanceof HTMLInputElement &&
+      /^https:\/\/github\.com\/[\w-]+\/[\w.-]+\.git$/.test(cloneInput.value)
+    ) {
       return cloneInput.value;
     }
 
     const [, owner, repository] = location.pathname.split('/');
 
-    if (!owner || !repository) {
+    if (!/^[\w-]+$/.test(owner ?? '') || !/^[\w.-]+$/.test(repository ?? '')) {
       return null;
     }
 
@@ -53,10 +56,6 @@
   };
 
   const injectOption = () => {
-    if (document.getElementById(ITEM_ID)) {
-      return;
-    }
-
     const actionList = document.querySelector('ul[aria-label="Repository actions"]');
 
     if (!actionList) {
@@ -74,6 +73,14 @@
     const repositoryUrl = getRepositoryUrl();
 
     if (!repositoryUrl) {
+      document.getElementById(ITEM_ID)?.remove();
+      return;
+    }
+
+    const cloneUrl = `vscode://vscode.git/clone?url=${encodeURIComponent(repositoryUrl)}`;
+    const existing = actionList.querySelector(`#${ITEM_ID} a`);
+    if (existing) {
+      if (existing.getAttribute('href') !== cloneUrl) existing.href = cloneUrl;
       return;
     }
 
@@ -94,8 +101,11 @@
       element.removeAttribute('id');
     });
 
-    vscodeLink.href = `vscode://vscode.git/clone?url=${encodeURIComponent(repositoryUrl)}`;
+    vscodeLink.href = cloneUrl;
     vscodeLink.removeAttribute('aria-labelledby');
+    vscodeLink.removeAttribute('download');
+    vscodeLink.removeAttribute('target');
+    vscodeLink.removeAttribute('ping');
     vscodeLink.setAttribute('aria-label', 'Clone in Visual Studio Code');
 
     vscodeLabel.textContent = 'Clone in Visual Studio Code';
@@ -115,10 +125,10 @@
   observer.observe(document.documentElement, {
     childList: true,
     subtree: true,
+    attributes: true,
+    attributeFilter: ['value'],
   });
-
-  // Restore the option if React redraws the action list.
-  window.setInterval(injectOption, 500);
+  document.addEventListener('turbo:load', injectOption);
 
   injectOption();
 })();

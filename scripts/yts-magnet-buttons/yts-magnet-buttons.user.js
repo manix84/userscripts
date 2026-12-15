@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YTS Magnet Buttons
 // @namespace    https://github.com/manix84/userscripts
-// @version      1.2.3
+// @version      1.2.4
 // @description  Replace movie torrent links with magnet links, across changing domains.
 // @author       manix84
 // @copyright    2026+, Rob Taylor (https://github.com/manix84)
@@ -23,10 +23,12 @@
   'use strict';
 
   const soundKey = 'yts-magnet-sounds';
+  const manager = typeof GM === 'undefined' ? undefined : GM;
   let soundsEnabled = false;
   let preferenceChanged = false;
   // Manager storage keeps this preference across YTS domain changes.
-  const soundsReady = GM.getValue(soundKey, false)
+  const soundsReady = Promise.resolve()
+    .then(() => manager?.getValue?.(soundKey, false))
     .then((value) => {
       if (!preferenceChanged) soundsEnabled = value === true;
     })
@@ -36,22 +38,24 @@
   let menuBusy = false;
 
   async function updateSoundMenu() {
-    if (soundMenuId !== undefined && typeof GM.unregisterMenuCommand === 'function') {
-      await GM.unregisterMenuCommand(soundMenuId);
+    if (soundMenuId !== undefined && typeof manager.unregisterMenuCommand === 'function') {
+      await manager.unregisterMenuCommand(soundMenuId);
     }
-    soundMenuId = await GM.registerMenuCommand(
+    soundMenuId = await manager.registerMenuCommand(
       `Magnet sounds: ${soundsEnabled ? 'On' : 'Off'} — click to toggle`,
       async () => {
         if (menuBusy) return;
         menuBusy = true;
         try {
           await setSounds(!soundsEnabled);
-          if (typeof GM.unregisterMenuCommand === 'function') {
+          if (typeof manager.unregisterMenuCommand === 'function') {
             await updateSoundMenu();
           } else {
             // Greasemonkey cannot replace an existing menu command.
             location.reload();
           }
+        } catch (error) {
+          console.warn('Cannot update magnet sound menu:', error);
         } finally {
           menuBusy = false;
         }
@@ -100,15 +104,25 @@
     soundsEnabled = enabled;
     if (enabled) playTone(true);
     return soundsReady
-      .then(() => GM.setValue(soundKey, enabled))
+      .then(() => manager.setValue(soundKey, enabled))
       .catch((error) => {
         console.warn('Cannot save magnet sound preference:', error);
       });
   }
 
-  void soundsReady.then(updateSoundMenu).catch((error) => {
-    console.warn('Cannot register magnet sound menu:', error);
-  });
+  void soundsReady
+    .then(() => {
+      if (
+        typeof manager?.registerMenuCommand === 'function' &&
+        typeof manager.getValue === 'function' &&
+        typeof manager.setValue === 'function'
+      ) {
+        return updateSoundMenu();
+      }
+    })
+    .catch((error) => {
+      console.warn('Cannot register magnet sound menu:', error);
+    });
 
   function convertLinks() {
     // Identify the supplied movie layout instead of depending on a domain.
@@ -126,6 +140,7 @@
       }
       if (!['https:', 'http:'].includes(url.protocol)) continue;
 
+      if (url.origin !== location.origin) continue;
       const match = url.pathname.match(/^\/torrent\/download\/([a-f0-9]{40})\/?$/i);
       if (!match) continue;
 
@@ -171,19 +186,15 @@
       // Convert any freshly inserted link before its default navigation.
       convertLinks();
       const magnet = new URL(link.href);
-      const valid =
-        magnet.protocol === 'magnet:' &&
-        magnet.searchParams.getAll('xt').some((value) => /^urn:btih:[a-f0-9]{40}$/i.test(value));
-      if (!valid) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        link.title = 'Cannot open magnet: missing or invalid torrent hash.';
-        void playTone(false);
-        console.warn(link.title);
-        return;
-      }
-      // A different script may prevent default and open the magnet itself.
-      void playTone(true);
+      if (magnet.protocol !== 'magnet:') return;
+      const valid = magnet.searchParams
+        .getAll('xt')
+        .some(
+          (value) =>
+            /^urn:btih:(?:[a-f0-9]{40}|[a-z2-7]{32})$/i.test(value) ||
+            /^urn:btmh:1220[a-f0-9]{64}$/i.test(value),
+        );
+      playTone(valid);
       // Leave navigation synchronous to preserve the browser's user gesture.
     },
     true,

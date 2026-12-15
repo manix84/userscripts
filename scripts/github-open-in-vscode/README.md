@@ -1,6 +1,6 @@
 # 💻 GitHub – Open in Visual Studio Code
 
-Version **2.2.2** adds **Clone in Visual Studio Code** to the Code menu on GitHub repository pages.
+Version **2.2.3** adds **Clone in Visual Studio Code** to the Code menu on GitHub repository pages.
 
 ## 📥 Installation
 

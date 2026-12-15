@@ -5,6 +5,42 @@
 // @description  Enhances RARGB with adult-content filtering, infinite scrolling, seed sorting and configurable preferences.
 // @author       manix84
 // @match        https://rargb.to/*
+// @match        https://www.rarbggo.to/*
+// @match        https://www.rarbg.is/*
+// @match        https://proxyrarbg.org/*
+// @match        https://rarbg.com/*
+// @match        https://rarbg.to/*
+// @match        https://rarbg2018.org/*
+// @match        https://rarbg2019.org/*
+// @match        https://rarbg2020.org/*
+// @match        https://rarbg2021.org/*
+// @match        https://rarbgaccess.org/*
+// @match        https://rarbgaccessed.org/*
+// @match        https://rarbgcdn.org/*
+// @match        https://rarbgcore.org/*
+// @match        https://rarbgdata.org/*
+// @match        https://rarbgenter.org/*
+// @match        https://rarbgget.org/*
+// @match        https://rarbggo.org/*
+// @match        https://rarbgindex.org/*
+// @match        https://rarbgmirror.com/*
+// @match        https://rarbgmirror.org/*
+// @match        https://rarbgmirrored.org/*
+// @match        https://rarbgp2p.org/*
+// @match        https://rarbgproxied.org/*
+// @match        https://rarbgproxies.org/*
+// @match        https://rarbgproxy.com/*
+// @match        https://rarbgproxy.org/*
+// @match        https://rarbgprx.org/*
+// @match        https://rarbgto.org/*
+// @match        https://rarbgtor.org/*
+// @match        https://rarbgtorrents.org/*
+// @match        https://rarbgunblock.com/*
+// @match        https://rarbgunblock.org/*
+// @match        https://rarbgunblocked.org/*
+// @match        https://rarbgway.org/*
+// @match        https://rarbgweb.org/*
+// @match        https://unblockedrarbg.org/*
 // @grant        GM.getValue
 // @grant        GM.setValue
 // @grant        GM.deleteValue
@@ -309,7 +345,7 @@
 
   const createPaginationController = ({
     root = document,
-    fetchPage = (url) => fetch(url, { credentials: 'same-origin' }),
+    fetchPage = (url) => fetch(url, { mode: 'same-origin', credentials: 'same-origin' }),
     wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
   } = {}) => {
     const destination = resultContainer(root);

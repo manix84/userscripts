@@ -20,7 +20,7 @@ Version **0.1.0** — a configurable userscript that enhances RARGB browsing wit
 2. [Install RARGB Enhanced](https://raw.githubusercontent.com/manix84/userscripts/main/scripts/rargb-enhanced/rargb-enhanced.user.js).
 3. Review and confirm the permissions shown by your userscript manager.
 
-The script runs only on `https://rargb.to/*` and updates from the repository's `main` branch.
+The script runs on `rargb.to` and the 36 HTTPS mirror hosts listed in the [userscript metadata](./rargb-enhanced.user.js). It updates from the repository's `main` branch. Mirrors must expose compatible results markup for the features to work. Live mirror compatibility is unverified, and pagination stays on the origin of the current page.
 
 ## Configuration
 

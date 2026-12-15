@@ -8,6 +8,41 @@ const fixture = (name) => readFileSync(join(testDirectory, 'fixtures', name), 'u
 
 const api = globalThis.__RARGB_ENHANCED_TEST_API__;
 
+it('uses previously advertised page links when a fetched pager omits its current marker', async () => {
+  history.replaceState({}, '', '/torrents');
+  const page = (number, pager = '', category = 'Movies') =>
+    numberedResults(number)
+      .replace(/<div>Pages:[\s\S]*?<\/div>/, pager)
+      .replace('<td>Movies</td>', `<td><a href="?category=1">${category}</a></td>`);
+  document.body.innerHTML = page(
+    1,
+    '<div>Pages: <span>1</span> <a href="?p=2">2</a> <a href="?p=3">3</a> <a href="?p=4">4</a></div>',
+  );
+  const fetchPage = vi.fn(async (url) => {
+    const number = Number(new URL(url).searchParams.get('p'));
+    return {
+      ok: true,
+      text: async () =>
+        page(
+          number,
+          number === 2 ? '<div>Pages: <a href="?p=1">1</a> <i>2</i></div>' : '',
+          number === 2 ? 'XXX/Video' : 'Movies',
+        ),
+    };
+  });
+  const controller = api.createPaginationController({ fetchPage, wait: async () => {} });
+  await expect(controller.loadNext()).resolves.toMatchObject({ status: 'loaded' });
+  expect(document.querySelector('a[href="/torrent/2"]')).toBeNull();
+  await expect(controller.loadNext()).resolves.toMatchObject({ status: 'loaded' });
+  await expect(controller.loadNext()).resolves.toMatchObject({ status: 'end' });
+  expect(fetchPage.mock.calls.map(([url]) => new URL(url).searchParams.get('p'))).toEqual([
+    '2',
+    '3',
+    '4',
+  ]);
+  expect(document.querySelector('a[href="/torrent/4"]')).not.toBeNull();
+});
+
 it('reads a linked current page and preserves repeated filters when following the next link', () => {
   document.body.innerHTML = `
     <nav>Pages: <a aria-current="page" href="?page=2">2</a> <a href="?page=3">3</a></nav>`;

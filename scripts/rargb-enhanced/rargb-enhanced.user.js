@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RARGB Enhanced
 // @namespace    https://github.com/manix84/userscripts
-// @version      0.2.0
+// @version      0.2.1
 // @description  Enhances RARGB with adult-content filtering, infinite scrolling, seed sorting and configurable preferences.
 // @author       manix84
 // @match        https://rargb.to/*
@@ -205,22 +205,38 @@
   };
 
   const text = (element) => element?.textContent?.trim() ?? '';
-  const isAdultLabel = (value) => /(^|\W)(adult|xxx|porn)(\W|$)/i.test(value ?? '');
+  const isAdultLabel = (value) =>
+    /(^|\W)(adult|xxx|porn)(\W|$)/i.test(value ?? '') &&
+    !/\b(?:non|no|not)[\s-]+(?:adult|xxx|porn)\b/i.test(value ?? '');
 
   const categoryEvidence = (row) => {
-    const category = row.querySelector(
-      '[data-category], [data-category-name], .category, td:nth-child(1) a, td:nth-child(1) img',
-    );
-    if (!category) return '';
-    return [
-      category.dataset.category,
-      category.dataset.categoryName,
-      category.getAttribute('alt'),
-      category.getAttribute('title'),
-      category.getAttribute('aria-label'),
-      text(category),
-    ]
-      .filter(Boolean)
+    const table = row.closest('table');
+    const headers = [...(table?.rows[0]?.cells ?? [])];
+    const index = headers.findIndex((cell) => text(cell) === 'Category');
+    const category = row.cells?.[index];
+    const title = row.cells?.[1];
+    const metadata = [
+      ...row.querySelectorAll('[data-category], [data-category-name], .category'),
+    ].filter((element) => element !== title && !title?.contains(element));
+    const sources = [row, category, row.cells?.[0], ...metadata];
+    sources.push(...(category?.querySelectorAll('a, img') ?? []));
+    if (index > 0 || row.cells?.[0]?.querySelector('img')) {
+      sources.push(...(row.cells?.[0]?.querySelectorAll('a, img') ?? []));
+    }
+    return [...new Set(sources.filter(Boolean))]
+      .map((element) =>
+        [
+          element.dataset.category,
+          element.dataset.categoryName,
+          element.getAttribute('alt'),
+          element.getAttribute('title'),
+          element.getAttribute('aria-label'),
+          element === row ? '' : text(element),
+        ]
+          .filter(Boolean)
+          .join(' '),
+      )
+      .filter(isAdultLabel)
       .join(' ');
   };
 
@@ -387,53 +403,94 @@
     }
   };
 
-  const numberedNext = (root, currentUrl) => {
+  const numberedPagination = (root, currentUrl, knownPage) => {
+    let best = { page: knownPage, links: new Map() };
     for (const link of root.querySelectorAll('a[href]')) {
       if (!/^\d+$/.test(text(link))) continue;
       let pager = link.parentElement;
       while (pager && !pager.matches('body, html')) {
         if (/^Pages:\s*\d/i.test(text(pager))) {
+          const links = new Map();
+          let linkedPage;
+          for (const item of pager.querySelectorAll('a[href]')) {
+            if (!/^\d+$/.test(text(item))) continue;
+            const href = item.getAttribute('href').trim();
+            if (href.startsWith('#')) continue;
+            const url = sameOriginUrl(href, currentUrl);
+            if (!url) continue;
+            const number = Number(text(item));
+            links.set(number, url);
+            if (
+              url.pathname === currentUrl.pathname &&
+              url.search &&
+              [...url.searchParams].every(([key, value]) =>
+                currentUrl.searchParams.getAll(key).includes(value),
+              )
+            ) {
+              linkedPage = number;
+            }
+          }
           const current = [
-            ...pager.querySelectorAll('[aria-current="page"], span, strong, b'),
+            ...pager.querySelectorAll(
+              '[aria-current="page"], .active, .current, span, strong, b, button[disabled]',
+            ),
           ].find(
             (item) =>
               /^\d+$/.test(text(item)) &&
-              (item.matches('[aria-current="page"]') || !item.closest('a')),
+              (item.matches('[aria-current="page"], .active, .current') || !item.closest('a')),
           );
-          const page = Number(text(current) || currentUrl.searchParams.get('page') || 1);
-          return (
-            [...pager.querySelectorAll('a[href]')].find(
-              (item) => text(item) === String(page + 1),
-            ) ?? null
-          );
+          const page =
+            knownPage ??
+            (Number(text(current)) ||
+              linkedPage ||
+              Number(currentUrl.searchParams.get('page')) ||
+              1);
+          if (links.size > best.links.size) best = { page, links };
+          break;
         }
         pager = pager.parentElement;
       }
     }
-    return null;
+    return best;
   };
 
-  const findNextPageUrl = (root = document, currentUrl = new URL(globalThis.location.href)) => {
+  const paginationUrl = (url, currentUrl) => {
+    if (!url) return null;
+    const next = new URL(url);
+    for (const key of new Set(currentUrl.searchParams.keys())) {
+      if (key === 'page' || next.searchParams.has(key)) continue;
+      for (const value of currentUrl.searchParams.getAll(key)) next.searchParams.append(key, value);
+    }
+    next.hash = '';
+    const current = new URL(currentUrl);
+    current.hash = '';
+    current.searchParams.sort();
+    const comparison = new URL(next);
+    comparison.searchParams.sort();
+    return comparison.href === current.href ? null : next;
+  };
+
+  const findNextPageUrl = (
+    root = document,
+    currentUrl = new URL(globalThis.location.href),
+    numbered = numberedPagination(root, currentUrl),
+  ) => {
     const candidates = [
       root.querySelector('a[rel~="next"]'),
       root.querySelector('a.next, .pagination-next a'),
-      numberedNext(root, currentUrl),
       ...[...root.querySelectorAll('.pagination a, .pager a, a')].filter((link) =>
         /^(next|›|»|>)$/i.test(text(link)),
       ),
     ].filter(Boolean);
-    for (const link of candidates) {
-      const url = sameOriginUrl(link.getAttribute('href'), currentUrl);
-      if (!url) continue;
-      for (const key of new Set(currentUrl.searchParams.keys())) {
-        if (key === 'page' || url.searchParams.has(key)) continue;
-        for (const value of currentUrl.searchParams.getAll(key))
-          url.searchParams.append(key, value);
-      }
-      url.hash = '';
-      if (url.href !== currentUrl.href.split('#')[0]) return url;
-    }
-    return null;
+    return (
+      paginationUrl(numbered.links.get(numbered.page + 1), currentUrl) ??
+      candidates
+        .map((link) =>
+          paginationUrl(sameOriginUrl(link.getAttribute('href'), currentUrl), currentUrl),
+        )
+        .find(Boolean) ??
+      null
+    );
   };
 
   const sanitiseRow = (row, destinationDocument = document) => {
@@ -487,7 +544,11 @@
     wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
   } = {}) => {
     const destination = resultContainer(root);
-    let nextUrl = findNextPageUrl(root);
+    const initialUrl = new URL(location.href);
+    initialUrl.hash = '';
+    const initialPager = numberedPagination(root, initialUrl);
+    const numberedLinks = initialPager.links;
+    let nextUrl = findNextPageUrl(root, initialUrl, initialPager);
     let ended = !nextUrl;
     let inFlight = null;
     const requested = new Set();
@@ -514,9 +575,30 @@
           const page = parser.parseFromString(await response.text(), 'text/html');
           if (!resultContainer(page) && !findResultRows(page).length)
             throw new Error('Results table missing from the fetched page.');
-          const following = findNextPageUrl(page, requestedUrl);
+          const knownPage = [...numberedLinks].find(
+            ([, url]) =>
+              url.href === requestedUrl.href || paginationUrl(url, requestedUrl) === null,
+          )?.[0];
+          const pager = numberedPagination(page, requestedUrl, knownPage);
+          const candidates = [
+            findNextPageUrl(page, requestedUrl, pager),
+            paginationUrl(numberedLinks.get(pager.page + 1), requestedUrl),
+          ].filter(Boolean);
+          const following = candidates.find(
+            (url) => url.href !== initialUrl.href && !requested.has(url.href),
+          );
+          if (
+            !following &&
+            (candidates.length > 0 ||
+              [...numberedLinks.keys(), ...pager.links.keys()].some(
+                (number) => number > pager.page,
+              ))
+          ) {
+            throw new Error('Could not resolve the next advertised results page.');
+          }
+          for (const [number, url] of pager.links) numberedLinks.set(number, url);
           const appended = destination ? appendUniqueRows(page, destination, seen) : 0;
-          nextUrl = following && !requested.has(following.href) ? following : null;
+          nextUrl = following;
           ended = !nextUrl;
           return { status: ended ? 'end' : 'loaded', appended };
         } catch (error) {

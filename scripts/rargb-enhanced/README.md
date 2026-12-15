@@ -1,6 +1,6 @@
 # 📜 RARGB Enhanced
 
-Version **0.2.0** — a configurable userscript that enhances RARGB browsing with category-aware adult-content filtering, infinite scrolling, server-side seed sorting and script-menu preferences.
+Version **0.2.1** — a configurable userscript that enhances RARGB browsing with category-aware adult-content filtering, infinite scrolling, server-side seed sorting and script-menu preferences.
 
 > [!IMPORTANT]
 > Live compatibility is currently unverified. On 15 December 2026, automated inspection of `https://rargb.to` received a Cloudflare challenge rather than the results DOM. The implementation uses conservative adapters based on representative RARBG-style markup, keeps native pagination visible, and fails safely when expected structures are absent.

@@ -6,6 +6,11 @@ All notable changes to RARGB Enhanced are documented here. Versions follow [Sema
 
 - Added HTTPS match rules for 36 listed mirrors and enforced same-origin mode for pagination fetches.
 
+## 📋 [0.2.1]
+
+- Read adult categories from the category column and icon metadata on appended results.
+- Retain advertised numbered page links across requests and show a retry when the next advertised page cannot be resolved.
+
 ## 📋 [0.2.0]
 
 - Recognise numbered pagination and offer a manual Load more mode with retry.

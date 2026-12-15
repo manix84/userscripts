@@ -52,7 +52,7 @@
 // @grant        GM_registerMenuCommand
 // @grant        GM_unregisterMenuCommand
 // @run-at       document-idle
-// @homepageURL  https://github.com/manix84/userscripts
+// @homepageURL  https://manix84.github.io
 // @supportURL   https://github.com/manix84/userscripts/issues
 // @updateURL    https://raw.githubusercontent.com/manix84/userscripts/main/scripts/rargb-enhanced/rargb-enhanced.user.js
 // @downloadURL  https://raw.githubusercontent.com/manix84/userscripts/main/scripts/rargb-enhanced/rargb-enhanced.user.js

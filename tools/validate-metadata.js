@@ -10,7 +10,6 @@ const requiredFields = [
   'version',
   'description',
   'author',
-  'match',
   'grant',
   'run-at',
   'homepageURL',
@@ -25,7 +24,7 @@ const semver =
 export const parseMetadata = (source) => {
   const block = source.match(/\/\/ ==UserScript==([\s\S]*?)\/\/ ==\/UserScript==/);
   if (!block) return null;
-  const entries = [...block[1].matchAll(/^\/\/\s+@(\S+)\s+(.+)$/gm)];
+  const entries = [...block[1].matchAll(/^\/\/[ \t]+@(\S+)[ \t]+(\S[^\r\n]*)$/gm)];
   return entries.reduce((metadata, [, key, value]) => {
     metadata[key] = metadata[key] ? [].concat(metadata[key], value.trim()) : value.trim();
     return metadata;
@@ -36,6 +35,7 @@ export const validateMetadata = ({ file, source, readme, rootReadme, names }) =>
   const errors = [];
   const metadata = parseMetadata(source);
   if (!metadata) return [`${file}: missing userscript metadata block`];
+  if (!metadata.match && !metadata.include) errors.push(`${file}: missing @match or @include`);
 
   for (const field of requiredFields) {
     if (!metadata[field] || (Array.isArray(metadata[field]) && metadata[field].length === 0)) {

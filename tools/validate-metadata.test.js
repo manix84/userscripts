@@ -18,6 +18,11 @@ const validSource = `// ==UserScript==
 // ==/UserScript==`;
 
 describe('metadata validation', () => {
+  it('preserves metadata after a valueless directive', () => {
+    const source = validSource.replace('// @grant', '// @noframes\n// @grant');
+    expect(parseMetadata(source).grant).toBe('none');
+  });
+
   it('parses repeated metadata fields', () => {
     const metadata = parseMetadata(
       validSource.replace('// @grant        none', '// @grant        one\n// @grant        two'),
